@@ -7,6 +7,7 @@
 #include <QVector>
 
 #include "models.h"
+#include "subtitle_track.h"
 
 class Ipv4Https;
 class QTimer;
@@ -331,6 +332,9 @@ signals:
     void av1SidxReady(const QString &videoId, int itag,
                       const QVector<Av1Fragment> &fragments,
                       qint64 fragmentsStart);
+    void captionsReady(const QString &videoId,
+                       const QVector<SubtitleTrack> &tracks,
+                       const QVector<SubtitleTranslation> &translations);
     void failed(const QString &videoId, const QString &reason);
     // Related videos of the requested video via /next. Empty list if it could
     // not be extracted or the response does not bring them.

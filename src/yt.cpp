@@ -128,6 +128,10 @@ Yt::Yt(QObject *parent)
     qRegisterMetaType<Innertube::ShortsFeedPage>("Innertube::ShortsFeedPage");
     qRegisterMetaType<CommentPage>("CommentPage");
     qRegisterMetaType<CommentBatch>("CommentBatch");
+    qRegisterMetaType<QVector<SubtitleTrack>>("QVector<SubtitleTrack>");
+    qRegisterMetaType<QVector<SubtitleTranslation>>("QVector<SubtitleTranslation>");
+    connect(&m_innertube, &Innertube::captionsReady, this,
+            &Yt::captionsReady);
 
     // /next: direct forwarding from Innertube to the rest of the app.
     connect(&m_innertube, &Innertube::relatedReady, this,
