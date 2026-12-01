@@ -11,6 +11,10 @@
 class Ipv4Https;
 class QTimer;
 
+namespace sabr {
+struct SabrConfig;
+}
+
 // A row of the search box suggestions dropdown.
 // query: the query that would run when clicked. detail: supporting text of
 // the entity when YouTube sends one ("Cantante y compositor peruano"), empty
@@ -186,6 +190,11 @@ public slots:
     // duration. Yt uses it to mark the StreamInfo so the UI enters LIVE MODE
     // instantly (and covers pure live streams with dur=0).
     bool lastIsLive() const { return m_lastIsLive; }
+
+    // Populates SABR streaming URL, ustreamer config and client metadata from
+    // the most recent player response for `videoId`. Returns false if absent.
+    bool fillSabrClientConfig(const QString &videoId,
+                              sabr::SabrConfig *out) const;
 
     // Path of the resolution cache (hls+master) JSON file on disk.
     // Public so the application reset can delete it with the
@@ -442,6 +451,8 @@ private:
         int av1Itag = 0;
         QVector<Av1Fragment> av1Fragments;
         qint64 av1FragmentsStart = -1;
+        QString sabrUrl;
+        QString ustreamerConfig;
     };
     QHash<QString, HlsCacheEntry> m_hlsCache;
     // Single-flight per phase: if there is already an HLS or master request in flight

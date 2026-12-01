@@ -110,6 +110,14 @@ add_executable(nevertube
   src/yt.h
   src/yt_innertube.cpp
   src/yt_innertube.h
+  src/sabr/proto_wire.cpp
+  src/sabr/proto_wire.h
+  src/sabr/ump_parser.cpp
+  src/sabr/ump_parser.h
+  src/sabr/sabr_session.cpp
+  src/sabr/sabr_session.h
+  src/sabr/sabr_selftest.cpp
+  src/sabr/sabr_selftest.h
   src/downloader/speed_window.cpp
   src/downloader/speed_window.h
   src/downloader/segment_plan.cpp

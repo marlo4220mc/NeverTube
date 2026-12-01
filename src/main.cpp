@@ -28,6 +28,7 @@
 #include "ui/theme.h"
 #include "yt.h"
 #include "yt_innertube.h"
+#include "sabr/sabr_selftest.h"
 #include "downloader/download_selftest.h"
 #include "downloader/download_button_selftest.h"
 #include "downloader/download_resume_selftest.h"
@@ -1037,6 +1038,30 @@ int main(int argc, char *argv[])
     if (args.contains(QLatin1String("--selftest-http-framing"))) {
         const bool ok = httpFramingSelfTest();
         std::fprintf(stderr, "SELFTEST http-framing -> %s\n", ok ? "OK" : "FAIL");
+        return ok ? 0 : 1;
+    }
+
+    if (args.contains(QLatin1String("--selftest-ump"))) {
+        const bool ok = sabr::umpSelfTest();
+        std::fprintf(stderr, "SELFTEST ump -> %s\n", ok ? "OK" : "FAIL");
+        return ok ? 0 : 1;
+    }
+
+    if (args.contains(QLatin1String("--selftest-sabr-proto"))) {
+        const bool ok = sabr::sabrProtoSelfTest();
+        std::fprintf(stderr, "SELFTEST sabr-proto -> %s\n", ok ? "OK" : "FAIL");
+        return ok ? 0 : 1;
+    }
+
+    if (args.contains(QLatin1String("--selftest-sabr-live"))) {
+        const bool ok = sabr::sabrLiveSelfTest();
+        std::fprintf(stderr, "SELFTEST sabr-live -> %s\n", ok ? "OK" : "FAIL");
+        return ok ? 0 : 1;
+    }
+
+    if (args.contains(QLatin1String("--bench-playback"))) {
+        const bool ok = sabr::playbackBenchSelfTest();
+        std::fprintf(stderr, "BENCH playback -> %s\n", ok ? "OK" : "FAIL");
         return ok ? 0 : 1;
     }
 

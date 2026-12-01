@@ -21,8 +21,15 @@
 #include "db/repositories.h"
 #include "i18n.h"
 #include "reels_filter.h"
+#include "sabr/sabr_session.h"
 
 namespace {
+
+bool sabrEnabled()
+{
+    return qEnvironmentVariableIsSet("NEVERTUBE_SABR")
+        && qEnvironmentVariable("NEVERTUBE_SABR") != QLatin1String("0");
+}
 
 // Sentinel for m_winningClient (Innertube client indexes are >= 0).
 constexpr int kResolveUnknown = -2;    // no winner registered yet
@@ -480,6 +487,7 @@ void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
     QSharedPointer<int> av1H(new int(0));
     QSharedPointer<QJsonArray> cachedFormats(new QJsonArray);
     QSharedPointer<bool> av1SidxPending(new bool(false));
+    QSharedPointer<bool> sabrPending(new bool(false));
     QSharedPointer<bool> hlsArrived(new bool(false));
     QSharedPointer<QString> pendingHlsUrl(new QString);
     QSharedPointer<QVector<int>> pendingHeights(new QVector<int>);
@@ -633,7 +641,7 @@ void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
     connect(innTube, &Innertube::formatsReady, guard,
             [this, guard, innTube, videoId, maxHeight, gen, edgeUrl,
              edgeAudioUrl, edgeH, av1Hls, av1H, cachedFormats, av1SidxPending,
-             hlsArrived, pendingHlsUrl, pendingHeights, finishHls](
+             sabrPending, hlsArrived, pendingHlsUrl, pendingHeights, finishHls](
                 const QString &vid, const QJsonArray &formats, int dur) {
                 if (vid != videoId || gen != m_resolveGen)
                     return;
@@ -648,6 +656,70 @@ void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
                     *edgeH = edgeHeight(formats, maxHeight);
                     NT_DEBUG("E2E edge respaldo %dp %s\n", *edgeH,
                              videoUrl.toUtf8().constData());
+                }
+                if (sabrEnabled() && !innTube->lastIsLive()) {
+                    sabr::SabrConfig sabrCfg;
+                    if (buildSabrConfig(videoId, formats, maxHeight, &sabrCfg)) {
+                        *sabrPending = true;
+                        const QString sid =
+                            QStringLiteral("%1_%2").arg(videoId).arg(gen);
+                        auto *sess = new sabr::SabrSession(sabrCfg, this);
+                        connect(sess, &sabr::SabrSession::ready, guard,
+                                [this, guard, innTube, videoId, gen, sid, sess,
+                                 sabrCfg, sabrPending, hlsArrived,
+                                 pendingHlsUrl, pendingHeights, finishHls]() {
+                                    if (gen != m_resolveGen) {
+                                        sess->stop();
+                                        sess->deleteLater();
+                                        return;
+                                    }
+                                    *sabrPending = false;
+                                    const QString origin = m_hls.start();
+                                    if (origin.isEmpty()) {
+                                        sess->stop();
+                                        sess->deleteLater();
+                                        if (*hlsArrived)
+                                            finishHls(*pendingHlsUrl,
+                                                      *pendingHeights);
+                                        return;
+                                    }
+                                    trackSabrSession(sid, sess);
+                                    StreamInfo s;
+                                    s.url = origin + QStringLiteral("/sabr/")
+                                        + sid + QStringLiteral("/master.m3u8");
+                                    s.label =
+                                        QString::number(sabrCfg.videoHeight)
+                                        + QLatin1Char('p');
+                                    s.height = sabrCfg.videoHeight;
+                                    s.multipleUrls = false;
+                                    s.canBeLive = false;
+                                    s.isLive = false;
+                                    m_winningClient[videoId] =
+                                        innTube->lastWinClient();
+                                    NT_DEBUG("E2E sabr emit %dp url=%s\n",
+                                             sabrCfg.videoHeight,
+                                             s.url.toUtf8().constData());
+                                    guard->deleteLater();
+                                    emit streamReady(s);
+                                });
+                        connect(sess, &sabr::SabrSession::failed, guard,
+                                [this, gen, sid, sess, sabrPending, hlsArrived,
+                                 pendingHlsUrl, pendingHeights,
+                                 finishHls](const QString &reason) {
+                                    m_hls.unregisterSabrSession(sid);
+                                    sess->deleteLater();
+                                    if (gen != m_resolveGen)
+                                        return;
+                                    *sabrPending = false;
+                                    NT_DEBUG("E2E sabr fallback -> hls (%s)\n",
+                                             reason.toUtf8().constData());
+                                    if (*hlsArrived)
+                                        finishHls(*pendingHlsUrl,
+                                                  *pendingHeights);
+                                });
+                        sess->start();
+                        return;
+                    }
                 }
                 if (m_codecProfile == CodecProfile::Modern && !audioUrl.isEmpty()) {
                     QJsonObject bestAv1;
@@ -736,13 +808,13 @@ void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
             });
 
     connect(innTube, &Innertube::hlsReady, guard,
-            [this, videoId, gen, av1SidxPending, hlsArrived, pendingHlsUrl,
-             pendingHeights, finishHls](
+            [this, videoId, gen, av1SidxPending, sabrPending, hlsArrived,
+             pendingHlsUrl, pendingHeights, finishHls](
                 const QString &vid, const QString &hlsUrl,
                 const QVector<int> &heights) {
                 if (vid != videoId || gen != m_resolveGen)
                     return;
-                if (*av1SidxPending) {
+                if (*av1SidxPending || *sabrPending) {
                     *hlsArrived = true;
                     *pendingHlsUrl = hlsUrl;
                     *pendingHeights = heights;
@@ -752,6 +824,157 @@ void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
             });
 
     m_innertube.fetchHls(videoId, preferredClient, forceRefresh, allowConsumed);
+}
+
+void Yt::trackSabrSession(const QString &sessionId, sabr::SabrSession *session)
+{
+    m_hls.registerSabrSession(sessionId, session);
+    m_sabrSessions.append(qMakePair(sessionId, session));
+    while (m_sabrSessions.size() > 2) {
+        const auto old = m_sabrSessions.takeFirst();
+        m_hls.unregisterSabrSession(old.first);
+        if (old.second) {
+            old.second->stop();
+            old.second->deleteLater();
+        }
+    }
+}
+
+bool Yt::buildSabrConfig(const QString &videoId, const QJsonArray &formats,
+                         int maxHeight, sabr::SabrConfig *out) const
+{
+    if (!out || !m_innertube.fillSabrClientConfig(videoId, out))
+        return false;
+
+    QJsonObject bestVideo;
+    int bestVScore = std::numeric_limits<int>::min();
+    bool hasMp4Vp9 = false;
+    for (const QJsonValue &val : formats) {
+        const QJsonObject f = val.toObject();
+        const QString mime = f.value(QStringLiteral("mimeType")).toString();
+        if (!mime.startsWith(QLatin1String("video/mp4")))
+            continue;
+        if (mime.contains(QLatin1String("vp09")))
+            hasMp4Vp9 = true;
+        if (m_noAv1 && mime.contains(QLatin1String("av01")))
+            continue;
+        const int h = f.value(QStringLiteral("height")).toInt();
+        if (h <= 0 || h > maxHeight)
+            continue;
+        const int score = codecRankedScore(h, mime);
+        if (score > bestVScore) {
+            bestVScore = score;
+            bestVideo = f;
+        }
+    }
+    if (m_codecProfile == CodecProfile::Vp9 && !hasMp4Vp9)
+        return false;
+
+    QJsonObject bestAudio;
+    int bestAScore = -1;
+    const bool wantOriginal = m_audioLang.isEmpty()
+        || m_audioLang == QLatin1String("original");
+    for (const QJsonValue &val : formats) {
+        const QJsonObject f = val.toObject();
+        const QString mime = f.value(QStringLiteral("mimeType")).toString();
+        if (!mime.startsWith(QLatin1String("audio/mp4")))
+            continue;
+        const QJsonObject track =
+            f.value(QStringLiteral("audioTrack")).toObject();
+        const QString lang =
+            track.value(QStringLiteral("languageCode")).toString();
+        const QString trackId = track.value(QStringLiteral("id")).toString();
+        const QString displayName =
+            track.value(QStringLiteral("displayName")).toString();
+        const bool isDefault =
+            track.value(QStringLiteral("audioIsDefault")).toBool();
+        QString idLang = trackId;
+        const int dot = idLang.indexOf(QLatin1Char('.'));
+        if (dot > 0)
+            idLang.truncate(dot);
+        bool match = false;
+        if (wantOriginal) {
+            if (displayName.contains(QLatin1String("original"),
+                                     Qt::CaseInsensitive))
+                match = true;
+            else if (isDefault && lang.isEmpty() && !displayName.isEmpty())
+                match = true;
+            else if (lang.isEmpty() && trackId.isEmpty()
+                     && displayName.isEmpty())
+                match = true;
+        } else {
+            const QString pref = m_audioLang.trimmed().toLower();
+            match = (!lang.isEmpty()
+                     && lang.startsWith(pref, Qt::CaseInsensitive))
+                || (!idLang.isEmpty()
+                    && idLang.startsWith(pref, Qt::CaseInsensitive));
+        }
+        if (!match)
+            continue;
+        int score = 100;
+        if (wantOriginal
+            && displayName.contains(QLatin1String("original"),
+                                    Qt::CaseInsensitive))
+            score += 10;
+        const int abr = f.value(QStringLiteral("bitrate")).toInt();
+        if (abr > 0)
+            score += qMin(abr / 1000, 200);
+        if (score > bestAScore) {
+            bestAScore = score;
+            bestAudio = f;
+        }
+    }
+    if (bestAudio.isEmpty()) {
+        for (int pass = 0; pass < 4 && bestAudio.isEmpty(); ++pass) {
+            for (const QJsonValue &val : formats) {
+                const QJsonObject f = val.toObject();
+                if (!f.value(QStringLiteral("mimeType"))
+                         .toString()
+                         .startsWith(QLatin1String("audio/mp4")))
+                    continue;
+                const QJsonObject track =
+                    f.value(QStringLiteral("audioTrack")).toObject();
+                const QString displayName =
+                    track.value(QStringLiteral("displayName")).toString();
+                const bool isDefault =
+                    track.value(QStringLiteral("audioIsDefault")).toBool();
+                const bool noTrack = displayName.isEmpty()
+                    && track.value(QStringLiteral("languageCode"))
+                           .toString()
+                           .isEmpty()
+                    && track.value(QStringLiteral("id")).toString().isEmpty();
+                const bool take = pass == 0
+                    ? displayName.contains(QLatin1String("original"),
+                                           Qt::CaseInsensitive)
+                    : pass == 1 ? isDefault : pass == 2 ? noTrack : true;
+                if (take) {
+                    bestAudio = f;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (bestVideo.isEmpty() || bestAudio.isEmpty())
+        return false;
+
+    out->videoItag = bestVideo.value(QStringLiteral("itag")).toInt();
+    out->videoLmt =
+        bestVideo.value(QStringLiteral("lastModified")).toString().toULongLong();
+    out->videoXtags = bestVideo.value(QStringLiteral("xtags")).toString();
+    out->videoWidth = bestVideo.value(QStringLiteral("width")).toInt();
+    out->videoHeight = bestVideo.value(QStringLiteral("height")).toInt();
+    out->videoBitrate = bestVideo.value(QStringLiteral("bitrate")).toInt();
+    out->videoCodecs = bestVideo.value(QStringLiteral("mimeType")).toString();
+
+    out->audioItag = bestAudio.value(QStringLiteral("itag")).toInt();
+    out->audioLmt =
+        bestAudio.value(QStringLiteral("lastModified")).toString().toULongLong();
+    out->audioXtags = bestAudio.value(QStringLiteral("xtags")).toString();
+    out->audioBitrate = bestAudio.value(QStringLiteral("bitrate")).toInt();
+    out->audioCodecs = bestAudio.value(QStringLiteral("mimeType")).toString();
+
+    return out->videoItag > 0 && out->audioItag > 0;
 }
 
 QString Yt::qualityName(int height)

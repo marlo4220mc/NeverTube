@@ -2,6 +2,8 @@
 
 #include <QHash>
 #include <QJsonObject>
+#include <QList>
+#include <QPair>
 #include <QSet>
 #include <QObject>
 #include <QVector>
@@ -10,6 +12,11 @@
 #include "models.h"
 #include "video_variant.h"
 #include "yt_innertube.h"
+
+namespace sabr {
+struct SabrConfig;
+class SabrSession;
+}
 
 // "A continuación" generation mode (selected via NEVERTUBE_NEXT_MODE:
 // none | suggestions | radio). Lets you choose between:
@@ -236,9 +243,13 @@ private:
     // Height of the video buildEdgeMaster would pick (tallest height <= maxHeight
     // with a direct url, h264 preferred). -1 if there is no usable video.
     int edgeHeight(const QJsonArray &formats, int maxHeight);
+    bool buildSabrConfig(const QString &videoId, const QJsonArray &formats,
+                         int maxHeight, sabr::SabrConfig *out) const;
+    void trackSabrSession(const QString &sessionId, sabr::SabrSession *session);
 
     HlsServer m_hls;
     Innertube m_innertube;
+    QList<QPair<QString, sabr::SabrSession *>> m_sabrSessions;
     // Last search query: distinguishes the first page (fetchSearch) from the
     // continuation (fetchSearchMore) in Yt::search.
     QString m_searchQuery;

@@ -32,6 +32,7 @@
 #include "debug.h"
 
 #include "i18n.h"
+#include "sabr/sabr_session.h"
 
 // El tamaño de la MAYOR miniatura: es el que dice si el video es vertical
 // (un Short) o no. La última del array es la más grande, y es la que trae
@@ -1560,7 +1561,21 @@ void Innertube::handlePrefetchPlayer(const QString &videoId, int maxHeight,
                             .value(QStringLiteral("isLive"))
                             .toBool();
 
+    const QString sabrUrl =
+        streamingData.value(QStringLiteral("serverAbrStreamingUrl")).toString();
+    const QString ustreamerCfg =
+        root.value(QStringLiteral("playerConfig"))
+            .toObject()
+            .value(QStringLiteral("mediaCommonConfig"))
+            .toObject()
+            .value(QStringLiteral("mediaUstreamerRequestConfig"))
+            .toObject()
+            .value(QStringLiteral("videoPlaybackUstreamerConfig"))
+            .toString();
+
     Ipv4Https::prewarmDns(QUrl(hls).host());
+    if (!sabrUrl.isEmpty())
+        Ipv4Https::prewarmDns(QUrl(sabrUrl).host());
     if (!adaptiveFormats.isEmpty()) {
         const QString mediaUrl =
             adaptiveFormats.first().toObject().value(QStringLiteral("url")).toString();
@@ -1578,6 +1593,8 @@ void Innertube::handlePrefetchPlayer(const QString &videoId, int maxHeight,
     entry.isLive = isLive;
     entry.fetchedAtMs = QDateTime::currentMSecsSinceEpoch();
     entry.consumed = false;
+    entry.sabrUrl = sabrUrl;
+    entry.ustreamerConfig = ustreamerCfg;
     m_hlsCache.insert(videoId, entry);
     evictOldCacheEntries();
     NT_DEBUG("E2E innertube prefetch player ok id=%s alturas=%d\n",
@@ -4970,7 +4987,21 @@ void Innertube::handlePlayer(bool ok, const QString &error, const QByteArray &bo
     // Session cache: stores the signed hlsManifestUrl, its expiration and the
     // adaptiveFormats (with direct url) + duration, to avoid repeating the
     // player POST on resolution changes of the same video.
+    const QString sabrUrl =
+        streamingData.value(QStringLiteral("serverAbrStreamingUrl")).toString();
+    const QString ustreamerCfg =
+        root.value(QStringLiteral("playerConfig"))
+            .toObject()
+            .value(QStringLiteral("mediaCommonConfig"))
+            .toObject()
+            .value(QStringLiteral("mediaUstreamerRequestConfig"))
+            .toObject()
+            .value(QStringLiteral("videoPlaybackUstreamerConfig"))
+            .toString();
+
     Ipv4Https::prewarmDns(QUrl(hls).host());
+    if (!sabrUrl.isEmpty())
+        Ipv4Https::prewarmDns(QUrl(sabrUrl).host());
     if (!adaptiveFormats.isEmpty()) {
         const QString mediaUrl =
             adaptiveFormats.first().toObject().value(QStringLiteral("url")).toString();
@@ -4988,6 +5019,8 @@ void Innertube::handlePlayer(bool ok, const QString &error, const QByteArray &bo
     entry.isLive = m_lastIsLive;
     entry.fetchedAtMs = QDateTime::currentMSecsSinceEpoch();
     entry.consumed = true;
+    entry.sabrUrl = sabrUrl;
+    entry.ustreamerConfig = ustreamerCfg;
     m_hlsCache.insert(m_videoId, entry);
     evictOldCacheEntries();
     saveHlsCacheToDisk();
@@ -5102,6 +5135,41 @@ bool Innertube::serveCachedMaster(const QString &videoId)
     m_videoId = videoId;
     emit masterReady(videoId, it->masterBody);
     return true;
+}
+
+bool Innertube::fillSabrClientConfig(const QString &videoId,
+                                     sabr::SabrConfig *out) const
+{
+    if (!out)
+        return false;
+    const auto it = m_hlsCache.constFind(videoId);
+    if (it == m_hlsCache.constEnd() || it->sabrUrl.isEmpty()
+        || it->ustreamerConfig.isEmpty())
+        return false;
+    const int idx = (it->clientIndex >= 0 && it->clientIndex < kPlayerClientCount)
+        ? it->clientIndex
+        : 0;
+    const PlayerClient &pc = kPlayerClients[idx];
+    out->videoId = videoId;
+    out->serverAbrStreamingUrl = it->sabrUrl;
+    out->ustreamerConfig =
+        sabr::SabrSession::decodeBase64Url(it->ustreamerConfig);
+    out->visitorData = m_visitorData;
+    out->hl = m_hl;
+    out->gl = QStringLiteral("US");
+    out->clientName = pc.clientId;
+    out->clientVersion = QString::fromLatin1(pc.version);
+    out->userAgent = QString::fromLatin1(pc.ua);
+    out->deviceMake = pc.deviceMake ? QString::fromLatin1(pc.deviceMake)
+                                    : QString();
+    out->deviceModel = pc.deviceModel ? QString::fromLatin1(pc.deviceModel)
+                                      : QString();
+    out->osName = pc.osName ? QString::fromLatin1(pc.osName) : QString();
+    out->osVersion = pc.osVersion ? QString::fromLatin1(pc.osVersion)
+                                  : QString();
+    out->androidSdkVersion = pc.androidSdkVersion;
+    out->durationSeconds = it->durationSeconds;
+    return !out->ustreamerConfig.isEmpty();
 }
 
 qint64 Innertube::expireFromUrl(const QString &url) const
