@@ -4,13 +4,9 @@
 #include <QtMath>
 #include <QCoreApplication>
 #include <QDir>
-#include <QEventLoop>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QNetworkAccessManager>
-#include <QNetworkReply>
-#include <QNetworkRequest>
 #include <QTextStream>
 #include <QTimer>
 #include <QUrl>
@@ -378,13 +374,20 @@ void Yt::getDetail(const QString &videoId)
 }
 
 void Yt::resolveStream(const QString &videoId, int maxHeight,
-                       bool forceRefresh)
+                       bool forceRefresh, bool allowConsumed)
 {
     const int winning = m_winningClient.value(videoId, kResolveUnknown);
-    NT_DEBUG("E2E resolveStream id=%s maxH=%d winner=%d refresh=%d\n",
+    NT_DEBUG("E2E resolveStream id=%s maxH=%d winner=%d refresh=%d reuse=%d\n",
              videoId.toUtf8().constData(), maxHeight, winning,
-             int(forceRefresh));
-    resolveViaInnertube(videoId, maxHeight, winning, forceRefresh);
+             int(forceRefresh), int(allowConsumed));
+    resolveViaInnertube(videoId, maxHeight, winning, forceRefresh,
+                        allowConsumed);
+}
+
+void Yt::prefetchStream(const QString &videoId, int maxHeight)
+{
+    m_innertube.prefetchPlayer(videoId, maxHeight,
+                               m_codecProfile == CodecProfile::Modern);
 }
 
 void Yt::rotateStreamSession()
@@ -439,7 +442,8 @@ void Yt::requestAdaptiveFormats(const QString &videoId, bool forceRefresh)
 }
 
 void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
-                             int preferredClient, bool forceRefresh)
+                             int preferredClient, bool forceRefresh,
+                             bool allowConsumed)
 {
     auto *guard = new QObject(this);
     auto *innTube = &m_innertube;
@@ -470,36 +474,15 @@ void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
                                      edgeAudioUrl(new QString);
     QSharedPointer<int> edgeH(new int(0));
     // Synthetic AV1 HLS (if the profile prefers it): it is built in
-    // formatsReady and wins in hlsReady, before requesting YouTube's master.
+    // formatsReady (or asynchronously via av1SidxReady) and wins in hlsReady,
+    // before requesting YouTube's master.
     QSharedPointer<QString> av1Hls(new QString);
     QSharedPointer<int> av1H(new int(0));
-    connect(innTube, &Innertube::formatsReady, guard,
-            [this, videoId, maxHeight, gen, edgeUrl, edgeAudioUrl, edgeH,
-             av1Hls, av1H](const QString &vid,
-                                   const QJsonArray &formats, int dur) {
-                if (vid != videoId || gen != m_resolveGen)
-                    return;
-                if (m_codecProfile == CodecProfile::Modern) {
-                    int ah = 0;
-                    const QString p =
-                        buildAv1Hls(videoId, formats, maxHeight, &ah);
-                    if (!p.isEmpty()) {
-                        *av1Hls = p;
-                        *av1H = ah;
-                    }
-                }
-                QString audioUrl;
-                const QString videoUrl =
-                    buildEdgeMaster(videoId, formats, maxHeight, m_audioLang,
-                                    dur, &audioUrl);
-                if (videoUrl.isEmpty())
-                    return; // no combo: only the HLS flow covers it
-                *edgeUrl = videoUrl;
-                *edgeAudioUrl = audioUrl;
-                *edgeH = edgeHeight(formats, maxHeight);
-                NT_DEBUG("E2E edge respaldo %dp %s\n", *edgeH,
-                         videoUrl.toUtf8().constData());
-            });
+    QSharedPointer<QJsonArray> cachedFormats(new QJsonArray);
+    QSharedPointer<bool> av1SidxPending(new bool(false));
+    QSharedPointer<bool> hlsArrived(new bool(false));
+    QSharedPointer<QString> pendingHlsUrl(new QString);
+    QSharedPointer<QVector<int>> pendingHeights(new QVector<int>);
 
     // Emits the AV1 HLS if formatsReady built it (always before
     // hlsReady) and there is audio. Returns true if streamReady was already emitted.
@@ -526,131 +509,249 @@ void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
         return true;
     };
 
+    const auto finishHls = [this, guard, guardFail, innTube, videoId, maxHeight,
+                            gen, edgeUrl, edgeAudioUrl, edgeH, emitAv1](
+                               const QString &hlsUrl,
+                               const QVector<int> &heights) {
+        // AV1 over HLS first: YouTube's master does not carry AV1 (only
+        // VP9/h264), so if there is synthetic AV1 it is emitted right away and
+        // the fetchMaster round-trip is avoided.
+        if (emitAv1()) {
+            guard->deleteLater();
+            return;
+        }
+        // Primary HLS: the edge is only emitted as fallback if the master
+        // is not filterable (in masterReady) or if innertube fails.
+        if (heights.isEmpty()) {
+            // No height table: deliver the master unfiltered
+            // (previous behavior).
+            guard->deleteLater();
+            m_winningClient[videoId] = innTube->lastWinClient();
+            StreamInfo s;
+            s.url = hlsUrl;
+            s.label = qualityName(maxHeight) + QLatin1Char('p');
+            s.height = maxHeight;
+            s.multipleUrls = false;
+            s.isLive = innTube->lastIsLive();
+            emit streamReady(s);
+            return;
+        }
+        const int wanted = closestHeight(maxHeight, heights);
+        // From here on the failure is handled by filterGuard; the
+        // initial guard is released to avoid a double fallback.
+        disconnect(guardFail);
+        guard->deleteLater();
+        // A second guard for the master's filtering phase.
+        auto *filterGuard = new QObject(this);
+        QMetaObject::Connection masterConn;
+        masterConn = connect(
+            innTube, &Innertube::masterReady, filterGuard,
+            [this, filterGuard, innTube, videoId, wanted, gen,
+             edgeUrl, edgeAudioUrl, edgeH](
+                const QString &fid, const QByteArray &masterBody) {
+                if (fid != videoId || gen != m_resolveGen)
+                    return;
+                const QString abs = buildFilteredMaster(
+                    videoId, masterBody, wanted);
+                if (abs.isEmpty()) {
+                    // Master not filterable: if there is a stored edge,
+                    // deliver it; if not, there is no stream.
+                    filterGuard->deleteLater();
+                    if (edgeUrl->isEmpty()) {
+                        qWarning("yt: master sin variantes filtrables para %s",
+                                 videoId.toUtf8().constData());
+                        emit resolveError(QStringLiteral(
+                            "No se pudo preparar el stream del vídeo."));
+                        return;
+                    }
+                    StreamInfo se;
+                    se.url = *edgeUrl;
+                    se.audioUrl = *edgeAudioUrl;
+                    se.label =
+                        QString::number(*edgeH) + QLatin1Char('p');
+                    se.height = *edgeH;
+                    se.multipleUrls = false;
+                    se.isLive = innTube->lastIsLive();
+                    m_winningClient[videoId] =
+                        innTube->lastWinClient();
+                    NT_DEBUG("E2E edge respaldo %dp url=%s\n",
+                             *edgeH,
+                             edgeUrl->toUtf8().constData());
+                    emit streamReady(se);
+                    return;
+                }
+                const QString origin = m_hls.start();
+                StreamInfo s;
+                s.url = origin + QLatin1Char('/') + videoId
+                        + QLatin1String(".m3u8");
+                s.label = QString::number(wanted) + QLatin1Char('p');
+                s.height = wanted;
+                s.multipleUrls = false;
+                s.isLive = innTube->lastIsLive();
+                m_winningClient[videoId] = innTube->lastWinClient();
+                NT_DEBUG("E2E hls filtrado a %dp url=%s\n", wanted,
+                         s.url.toUtf8().constData());
+                filterGuard->deleteLater();
+                emit streamReady(s);
+            });
+        // Failure in the master phase: if there is a stored edge,
+        // deliver it; if not, there is no stream.
+        QMetaObject::Connection masterFail;
+        masterFail = connect(
+            innTube, &Innertube::failed, filterGuard,
+            [this, filterGuard, masterConn, innTube, videoId, gen,
+             edgeUrl, edgeAudioUrl, edgeH](
+                const QString &fid, const QString &reason) {
+                if (fid != videoId || gen != m_resolveGen)
+                    return;
+                disconnect(masterConn);
+                filterGuard->deleteLater();
+                if (!edgeUrl->isEmpty()) {
+                    StreamInfo se;
+                    se.url = *edgeUrl;
+                    se.audioUrl = *edgeAudioUrl;
+                    se.label =
+                        QString::number(*edgeH) + QLatin1Char('p');
+                    se.height = *edgeH;
+                    se.multipleUrls = false;
+                    se.isLive = innTube->lastIsLive();
+                    m_winningClient[videoId] = innTube->lastWinClient();
+                    NT_DEBUG("E2E edge respaldo %dp url=%s\n", *edgeH,
+                             edgeUrl->toUtf8().constData());
+                    emit streamReady(se);
+                    return;
+                }
+                qWarning("yt: innertube falló al filtrar master (%s)",
+                         reason.toUtf8().constData());
+                emit resolveError(QStringLiteral(
+                    "No se pudo preparar el stream del vídeo."));
+            });
+        Q_UNUSED(masterFail)
+        innTube->fetchMaster(videoId, hlsUrl);
+    };
+
+    connect(innTube, &Innertube::formatsReady, guard,
+            [this, guard, innTube, videoId, maxHeight, gen, edgeUrl,
+             edgeAudioUrl, edgeH, av1Hls, av1H, cachedFormats, av1SidxPending,
+             hlsArrived, pendingHlsUrl, pendingHeights, finishHls](
+                const QString &vid, const QJsonArray &formats, int dur) {
+                if (vid != videoId || gen != m_resolveGen)
+                    return;
+                *cachedFormats = formats;
+                QString audioUrl;
+                const QString videoUrl =
+                    buildEdgeMaster(videoId, formats, maxHeight, m_audioLang,
+                                    dur, &audioUrl);
+                if (!videoUrl.isEmpty()) {
+                    *edgeUrl = videoUrl;
+                    *edgeAudioUrl = audioUrl;
+                    *edgeH = edgeHeight(formats, maxHeight);
+                    NT_DEBUG("E2E edge respaldo %dp %s\n", *edgeH,
+                             videoUrl.toUtf8().constData());
+                }
+                if (m_codecProfile == CodecProfile::Modern && !audioUrl.isEmpty()) {
+                    QJsonObject bestAv1;
+                    int bestH = 0;
+                    for (const QJsonValue &val : formats) {
+                        const QJsonObject f = val.toObject();
+                        const QString mime =
+                            f.value(QStringLiteral("mimeType")).toString();
+                        if (!mime.contains(QLatin1String("av01")))
+                            continue;
+                        if (f.value(QStringLiteral("url")).toString().isEmpty())
+                            continue;
+                        const int h = f.value(QStringLiteral("height")).toInt();
+                        if (h <= 0 || h > maxHeight)
+                            continue;
+                        if (f.value(QStringLiteral("initRange")).toObject().isEmpty())
+                            continue;
+                        if (h > bestH) {
+                            bestH = h;
+                            bestAv1 = f;
+                        }
+                    }
+                    if (!bestAv1.isEmpty()) {
+                        const int itag =
+                            bestAv1.value(QStringLiteral("itag")).toInt();
+                        QVector<Av1Fragment> frags;
+                        qint64 fragsStart = -1;
+                        if (innTube->cachedAv1Sidx(videoId, itag, &frags,
+                                                   &fragsStart)) {
+                            int ah = 0;
+                            const QString p = buildAv1Hls(
+                                videoId, formats, maxHeight, &ah, frags,
+                                fragsStart);
+                            if (!p.isEmpty()) {
+                                *av1Hls = p;
+                                *av1H = ah;
+                            }
+                            return;
+                        }
+                        const QJsonObject idx =
+                            bestAv1.value(QStringLiteral("indexRange")).toObject();
+                        const qint64 is =
+                            idx.value(QStringLiteral("start")).toString().toLongLong();
+                        const qint64 ie =
+                            idx.value(QStringLiteral("end")).toString().toLongLong();
+                        const QString av1Url =
+                            bestAv1.value(QStringLiteral("url")).toString();
+                        if (ie > is && ie - is < 1024 * 1024) {
+                            *av1SidxPending = true;
+                            connect(innTube, &Innertube::av1SidxReady, guard,
+                                    [this, videoId, maxHeight, gen, itag,
+                                     av1Hls, av1H, cachedFormats,
+                                     av1SidxPending, hlsArrived, pendingHlsUrl,
+                                     pendingHeights, finishHls](
+                                        const QString &sid, int gotItag,
+                                        const QVector<Av1Fragment> &gotFrags,
+                                        qint64 gotStart) {
+                                        if (sid != videoId || gotItag != itag
+                                            || gen != m_resolveGen)
+                                            return;
+                                        *av1SidxPending = false;
+                                        int ah = 0;
+                                        const QString p = buildAv1Hls(
+                                            videoId, *cachedFormats, maxHeight,
+                                            &ah, gotFrags, gotStart);
+                                        if (!p.isEmpty()) {
+                                            *av1Hls = p;
+                                            *av1H = ah;
+                                        }
+                                        if (*hlsArrived)
+                                            finishHls(*pendingHlsUrl,
+                                                      *pendingHeights);
+                                    });
+                            innTube->fetchAv1Sidx(videoId, itag, av1Url, is, ie);
+                            return;
+                        }
+                        int ah = 0;
+                        const QString p =
+                            buildAv1Hls(videoId, formats, maxHeight, &ah);
+                        if (!p.isEmpty()) {
+                            *av1Hls = p;
+                            *av1H = ah;
+                        }
+                    }
+                }
+            });
+
     connect(innTube, &Innertube::hlsReady, guard,
-            [this, guard, guardFail, innTube, videoId, maxHeight, gen,
-             edgeUrl, edgeAudioUrl, edgeH, emitAv1](
+            [this, videoId, gen, av1SidxPending, hlsArrived, pendingHlsUrl,
+             pendingHeights, finishHls](
                 const QString &vid, const QString &hlsUrl,
                 const QVector<int> &heights) {
                 if (vid != videoId || gen != m_resolveGen)
                     return;
-                // AV1 over HLS first: YouTube's master does not carry AV1 (only
-                // VP9/h264), so if there is synthetic AV1 it is emitted right away and
-                // the fetchMaster round-trip is avoided.
-                if (emitAv1()) {
-                    guard->deleteLater();
+                if (*av1SidxPending) {
+                    *hlsArrived = true;
+                    *pendingHlsUrl = hlsUrl;
+                    *pendingHeights = heights;
                     return;
                 }
-                // Primary HLS: the edge is only emitted as fallback if the master
-                // is not filterable (in masterReady) or if innertube fails.
-                if (heights.isEmpty()) {
-                    // No height table: deliver the master unfiltered
-                    // (previous behavior).
-                    guard->deleteLater();
-                    m_winningClient[videoId] = innTube->lastWinClient();
-                    StreamInfo s;
-                    s.url = hlsUrl;
-                    s.label = qualityName(maxHeight) + QLatin1Char('p');
-                    s.height = maxHeight;
-                    s.multipleUrls = false;
-                    s.isLive = innTube->lastIsLive();
-                    emit streamReady(s);
-                    return;
-                }
-                const int wanted = closestHeight(maxHeight, heights);
-                // From here on the failure is handled by filterGuard; the
-                // initial guard is released to avoid a double fallback.
-                disconnect(guardFail);
-                guard->deleteLater();
-                // A second guard for the master's filtering phase.
-                auto *filterGuard = new QObject(this);
-                QMetaObject::Connection masterConn;
-                masterConn = connect(
-                    innTube, &Innertube::masterReady, filterGuard,
-                    [this, filterGuard, innTube, videoId, wanted, gen,
-                     edgeUrl, edgeAudioUrl, edgeH](
-                        const QString &fid, const QByteArray &masterBody) {
-                        if (fid != videoId || gen != m_resolveGen)
-                            return;
-                        const QString abs = buildFilteredMaster(
-                            videoId, masterBody, wanted);
-                        if (abs.isEmpty()) {
-                            // Master not filterable: if there is a stored edge,
-                            // deliver it; if not, there is no stream.
-                            filterGuard->deleteLater();
-                            if (edgeUrl->isEmpty()) {
-                                qWarning("yt: master sin variantes filtrables para %s",
-                                         videoId.toUtf8().constData());
-                                emit resolveError(QStringLiteral(
-                                    "No se pudo preparar el stream del vídeo."));
-                                return;
-                            }
-                            StreamInfo se;
-                            se.url = *edgeUrl;
-                            se.audioUrl = *edgeAudioUrl;
-                            se.label =
-                                QString::number(*edgeH) + QLatin1Char('p');
-                            se.height = *edgeH;
-                            se.multipleUrls = false;
-                            se.isLive = innTube->lastIsLive();
-                            m_winningClient[videoId] =
-                                innTube->lastWinClient();
-                            NT_DEBUG("E2E edge respaldo %dp url=%s\n",
-                                     *edgeH,
-                                     edgeUrl->toUtf8().constData());
-                            emit streamReady(se);
-                            return;
-                        }
-                        const QString origin = m_hls.start();
-                        StreamInfo s;
-                        s.url = origin + QLatin1Char('/') + videoId
-                                + QLatin1String(".m3u8");
-                        s.label = QString::number(wanted) + QLatin1Char('p');
-                        s.height = wanted;
-                        s.multipleUrls = false;
-                        s.isLive = innTube->lastIsLive();
-                        m_winningClient[videoId] = innTube->lastWinClient();
-                        NT_DEBUG("E2E hls filtrado a %dp url=%s\n", wanted,
-                                 s.url.toUtf8().constData());
-                        filterGuard->deleteLater();
-                        emit streamReady(s);
-                    });
-                // Failure in the master phase: if there is a stored edge,
-                // deliver it; if not, there is no stream.
-                QMetaObject::Connection masterFail;
-                masterFail = connect(
-                    innTube, &Innertube::failed, filterGuard,
-                    [this, filterGuard, masterConn, innTube, videoId, gen,
-                     edgeUrl, edgeAudioUrl, edgeH](
-                        const QString &fid, const QString &reason) {
-                        if (fid != videoId || gen != m_resolveGen)
-                            return;
-                        disconnect(masterConn);
-                        filterGuard->deleteLater();
-                        if (!edgeUrl->isEmpty()) {
-                            StreamInfo se;
-                            se.url = *edgeUrl;
-                            se.audioUrl = *edgeAudioUrl;
-                            se.label =
-                                QString::number(*edgeH) + QLatin1Char('p');
-                            se.height = *edgeH;
-                            se.multipleUrls = false;
-                            se.isLive = innTube->lastIsLive();
-                            m_winningClient[videoId] = innTube->lastWinClient();
-                            NT_DEBUG("E2E edge respaldo %dp url=%s\n", *edgeH,
-                                     edgeUrl->toUtf8().constData());
-                            emit streamReady(se);
-                            return;
-                        }
-                        qWarning("yt: innertube falló al filtrar master (%s)",
-                                 reason.toUtf8().constData());
-                        emit resolveError(QStringLiteral(
-                            "No se pudo preparar el stream del vídeo."));
-                    });
-                Q_UNUSED(masterFail)
-                innTube->fetchMaster(vid, hlsUrl);
+                finishHls(hlsUrl, heights);
             });
 
-    m_innertube.fetchHls(videoId, preferredClient, forceRefresh);
+    m_innertube.fetchHls(videoId, preferredClient, forceRefresh, allowConsumed);
 }
 
 QString Yt::qualityName(int height)
@@ -999,107 +1100,13 @@ QString Yt::buildFilteredMaster(const QString &videoId,
     return filePath;
 }
 
-// Synthetic AV1 HLS: YouTube does not include AV1 in its HLS master (only
-// VP9/h264), and its direct adaptive URL gets throttled (~150 KB/s). Instead,
-// each short Range request (~2 MB) is not throttled: one request per
-// segment avoids the throttle. A fMP4 media playlist is generated with
-// #EXT-X-MAP (initRange) and #EXT-X-BYTERANGE segments of ~2 MB. The URL of each
-// segment inserts a /seg.mp4 suffix after /videoplayback (an extension the
-// HLS demuxer accepts; YouTube ignores that suffix) and a different &nt=<n> per
-// segment: without that marker ffmpeg merges the contiguous ranges of the same
-// resource into a single request and the throttle returns. The audio goes
-// separately (PlayerWidget::setAudioFile), as in edge mode.
-// Downloads a byte range of the signed URL (blocking, with timeout). It is only
-// used for the indexRange (a few KB) before building the AV1 playlist.
-static QByteArray fetchRangeBlocking(const QString &url, qint64 start, qint64 end)
-{
-    if (url.isEmpty() || end < start)
-        return QByteArray();
-    QNetworkAccessManager nam;
-    QNetworkRequest req{QUrl(url)};
-    req.setRawHeader("Range", QByteArrayLiteral("bytes=")
-                                  + QByteArray::number(start) + '-'
-                                  + QByteArray::number(end));
-    req.setRawHeader("User-Agent",
-                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                     "AppleWebKit/537.36 (KHTML, like Gecko) "
-                     "Chrome/120.0.0.0 Safari/537.36");
-    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
-                     QNetworkRequest::NoLessSafeRedirectPolicy);
-    QNetworkReply *reply = nam.get(req);
-    QEventLoop loop;
-    QTimer timer;
-    timer.setSingleShot(true);
-    QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
-    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-    timer.start(3000);
-    loop.exec();
-    QByteArray data;
-    if (reply->isFinished() && reply->error() == QNetworkReply::NoError)
-        data = reply->readAll();
-    reply->deleteLater();
-    return data;
-}
-
 // sidx box (ISO/IEC 14496-12) of the indexRange: list of subsegments with their
 // exact size and duration. Needed so #EXT-X-BYTERANGE falls on the real
 // fMP4 boundaries and seek works.
 QVector<Yt::Av1Fragment> Yt::av1ParseSidx(const QByteArray &indexBox,
                                           qint64 *firstOffsetOut)
 {
-    if (firstOffsetOut)
-        *firstOffsetOut = 0;
-    QVector<Av1Fragment> frags;
-    const int at = indexBox.indexOf("sidx");
-    if (at < 4)
-        return frags;
-    const int boxStart = at - 4;
-    auto rd32 = [&indexBox](int o) -> quint32 {
-        return (quint32(quint8(indexBox[o])) << 24)
-               | (quint32(quint8(indexBox[o + 1])) << 16)
-               | (quint32(quint8(indexBox[o + 2])) << 8)
-               | quint32(quint8(indexBox[o + 3]));
-    };
-    const quint32 boxSize = rd32(boxStart);
-    if (boxSize < 32 || boxStart + int(boxSize) > indexBox.size())
-        return frags;
-    int p = boxStart + 8;
-    const quint32 verFlags = rd32(p);
-    p += 4; // version + flags
-    p += 4; // reference_ID
-    const quint32 timescale = rd32(p);
-    p += 4;
-    qint64 firstOffset = 0;
-    if ((verFlags >> 24) == 0) {
-        p += 4; // earliest_presentation_time
-        firstOffset = rd32(p);
-        p += 4;
-    } else {
-        p += 8;
-        firstOffset = (qint64(rd32(p)) << 32) | rd32(p + 4);
-        p += 8;
-    }
-    if (timescale == 0)
-        return frags;
-    p += 2; // reserved
-    const int count = int((quint32(quint8(indexBox[p])) << 8)
-                          | quint32(quint8(indexBox[p + 1])));
-    p += 2;
-    if (p + count * 12 > boxStart + int(boxSize))
-        return frags;
-    frags.reserve(count);
-    for (int i = 0; i < count; ++i) {
-        Av1Fragment f;
-        f.size = qint64(rd32(p) & 0x7fffffffu);
-        f.duration = double(rd32(p + 4)) / double(timescale);
-        p += 12;
-        if (f.size <= 0)
-            return {};
-        frags.append(f);
-    }
-    if (firstOffsetOut)
-        *firstOffsetOut = firstOffset;
-    return frags;
+    return Innertube::parseAv1Sidx(indexBox, firstOffsetOut);
 }
 
 QString Yt::av1HlsPlaylist(const QJsonArray &adaptiveFormats, int maxHeight,
@@ -1219,55 +1226,15 @@ QString Yt::av1HlsPlaylist(const QJsonArray &adaptiveFormats, int maxHeight,
 // Writes av1HlsPlaylist() to disk to be served by HlsServer.
 QString Yt::buildAv1Hls(const QString &videoId,
                         const QJsonArray &adaptiveFormats, int maxHeight,
-                        int *heightOut)
+                        int *heightOut, const QVector<Av1Fragment> &fragments,
+                        qint64 fragmentsStart)
 {
-    // Selects the same AV1 <= maxHeight as av1HlsPlaylist to download its
-    // indexRange (sidx) and align each segment to a real fMP4 fragment
-    // (without this, seek lands in the middle of a fragment and mpv does not load video).
-    QJsonObject best;
-    int bestH = 0;
-    for (const QJsonValue &val : adaptiveFormats) {
-        const QJsonObject f = val.toObject();
-        const QString mime = f.value(QStringLiteral("mimeType")).toString();
-        if (!mime.contains(QLatin1String("av01")))
-            continue;
-        if (f.value(QStringLiteral("url")).toString().isEmpty())
-            continue;
-        const int h = f.value(QStringLiteral("height")).toInt();
-        if (h <= 0 || h > maxHeight)
-            continue;
-        if (f.value(QStringLiteral("initRange")).toObject().isEmpty())
-            continue;
-        if (h > bestH) {
-            bestH = h;
-            best = f;
-        }
-    }
-    QVector<Av1Fragment> frags;
-    qint64 fragsStart = -1;
-    if (!best.isEmpty()) {
-        const QJsonObject idx =
-            best.value(QStringLiteral("indexRange")).toObject();
-        const qint64 is =
-            idx.value(QStringLiteral("start")).toString().toLongLong();
-        const qint64 ie =
-            idx.value(QStringLiteral("end")).toString().toLongLong();
-        if (ie > is && ie - is < 1024 * 1024) {
-            const QByteArray box = fetchRangeBlocking(
-                best.value(QStringLiteral("url")).toString(), is, ie);
-            if (!box.isEmpty()) {
-                qint64 firstOff = 0;
-                frags = av1ParseSidx(box, &firstOff);
-                if (!frags.isEmpty())
-                    fragsStart = ie + 1 + firstOff;
-            }
-        }
-        NT_DEBUG("E2E av1-hls sidx frags=%d start=%lld\n", frags.size(),
-                 static_cast<long long>(fragsStart));
-    }
+    NT_DEBUG("E2E av1-hls sidx frags=%d start=%lld\n", fragments.size(),
+             static_cast<long long>(fragmentsStart));
 
-    const QString playlist =
-        av1HlsPlaylist(adaptiveFormats, maxHeight, heightOut, frags, fragsStart);
+    const QString playlist = av1HlsPlaylist(adaptiveFormats, maxHeight,
+                                            heightOut, fragments,
+                                            fragmentsStart);
     if (playlist.isEmpty())
         return QString();
 

@@ -12,6 +12,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QPointer>
 #include <QQueue>
 #include <QSslError>
 #include <QSslSocket>
@@ -351,6 +354,153 @@ QVector<Suggestion> parseSuggestBody(const QByteArray &body)
 // and certificate validation against www.youtube.com (QSslSocket uses
 // setPeerVerifyName for both). YouTube blocks certain videos over IPv6 from
 // this network; over IPv4 they answer without the anti-bot gate.
+namespace {
+
+constexpr qint64 kDnsCacheTtlMs = 300000; // 5 min
+constexpr qint64 kPrefetchMaxAgeMs = 900000; // 15 min
+constexpr int kMaxHlsCacheEntries = 24;
+constexpr int kHedgeDelayMs = 750;
+
+struct DnsCacheEntry
+{
+    QHostAddress ipv4;
+    qint64 expiresAtMs = 0;
+};
+
+QMutex &dnsCacheMutex()
+{
+    static QMutex mtx;
+    return mtx;
+}
+
+QHash<QByteArray, DnsCacheEntry> &dnsCacheMap()
+{
+    static QHash<QByteArray, DnsCacheEntry> map;
+    return map;
+}
+
+bool lookupIpv4Cached(const QByteArray &host, QHostAddress *out)
+{
+    if (host.isEmpty())
+        return false;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QMutexLocker lock(&dnsCacheMutex());
+    const auto it = dnsCacheMap().constFind(host);
+    if (it == dnsCacheMap().constEnd() || now >= it->expiresAtMs)
+        return false;
+    if (out)
+        *out = it->ipv4;
+    return true;
+}
+
+void storeIpv4Cached(const QByteArray &host, const QHostAddress &addr)
+{
+    if (host.isEmpty() || addr.isNull())
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QMutexLocker lock(&dnsCacheMutex());
+    dnsCacheMap().insert(host, DnsCacheEntry{addr, now + kDnsCacheTtlMs});
+}
+
+qint64 parseContentLengthHeader(const QByteArray &head)
+{
+    const QByteArray lower = head.toLower();
+    int pos = 0;
+    while (pos < lower.size()) {
+        const int eol = lower.indexOf('\n', pos);
+        const int lineEnd = eol >= 0 ? eol : lower.size();
+        const QByteArray line = lower.mid(pos, lineEnd - pos).trimmed();
+        if (line.startsWith("content-length:")) {
+            bool ok = false;
+            const qint64 val = line.mid(15).trimmed().toLongLong(&ok);
+            return (ok && val >= 0) ? val : -1;
+        }
+        if (eol < 0)
+            break;
+        pos = eol + 1;
+    }
+    return -1;
+}
+
+bool headerHasToken(const QByteArray &head, const QByteArray &headerNameLower,
+                    const QByteArray &tokenLower)
+{
+    const QByteArray lower = head.toLower();
+    const QByteArray prefix = headerNameLower + ':';
+    int pos = 0;
+    while (pos < lower.size()) {
+        const int eol = lower.indexOf('\n', pos);
+        const int lineEnd = eol >= 0 ? eol : lower.size();
+        const QByteArray line = lower.mid(pos, lineEnd - pos).trimmed();
+        if (line.startsWith(prefix)) {
+            const QByteArray val = line.mid(prefix.size()).trimmed();
+            if (val.contains(tokenLower))
+                return true;
+        }
+        if (eol < 0)
+            break;
+        pos = eol + 1;
+    }
+    return false;
+}
+
+bool tryDechunkComplete(const QByteArray &raw, int bodyOffset,
+                        QByteArray *decodedOut)
+{
+    if (decodedOut)
+        decodedOut->clear();
+    if (bodyOffset < 0 || bodyOffset > raw.size())
+        return false;
+    int pos = bodyOffset;
+    while (pos < raw.size()) {
+        const int eol = raw.indexOf('\n', pos);
+        if (eol < 0)
+            return false;
+        int sizeEnd = eol;
+        if (sizeEnd > pos && raw.at(sizeEnd - 1) == '\r')
+            --sizeEnd;
+        const int ext = raw.indexOf(';', pos);
+        if (ext >= pos && ext < sizeEnd)
+            sizeEnd = ext;
+        bool ok = false;
+        const int size = raw.mid(pos, sizeEnd - pos).trimmed().toInt(&ok, 16);
+        if (!ok || size < 0)
+            return false;
+        const int start = eol + 1;
+        if (size == 0) {
+            if (start >= raw.size())
+                return false;
+            if (raw.at(start) == '\n')
+                return true;
+            if (raw.at(start) == '\r' && start + 1 < raw.size()
+                && raw.at(start + 1) == '\n')
+                return true;
+            // Trailers after 0-size chunk end with an empty line.
+            return raw.indexOf("\r\n\r\n", start) >= 0
+                || raw.indexOf("\n\n", start) >= 0;
+        }
+        if (start + size >= raw.size())
+            return false;
+        if (raw.at(start + size) == '\r') {
+            if (start + size + 1 >= raw.size()
+                || raw.at(start + size + 1) != '\n')
+                return false;
+            if (decodedOut)
+                decodedOut->append(raw.constData() + start, size);
+            pos = start + size + 2;
+        } else if (raw.at(start + size) == '\n') {
+            if (decodedOut)
+                decodedOut->append(raw.constData() + start, size);
+            pos = start + size + 1;
+        } else {
+            return false;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
 class Ipv4Https : public QObject
 {
     Q_OBJECT
@@ -377,13 +527,31 @@ public:
 
     bool isBusy() const
     {
-        return m_socket && m_socket->state() != QAbstractSocket::UnconnectedState;
+        return m_inFlight || !m_queue.isEmpty();
     }
 
     void abort()
     {
         m_queue.clear();
         reset(nullptr);
+    }
+
+    static void prewarmDns(const QString &host)
+    {
+        const QByteArray h = host.trimmed().toUtf8();
+        if (h.isEmpty())
+            return;
+        QHostAddress cached;
+        if (lookupIpv4Cached(h, &cached))
+            return;
+        QHostInfo::lookupHost(host, [h](const QHostInfo &info) {
+            for (const QHostAddress &a : info.addresses()) {
+                if (a.protocol() == QAbstractSocket::IPv4Protocol) {
+                    storeIpv4Cached(h, a);
+                    return;
+                }
+            }
+        });
     }
 
     void get(const char *path, const char *ua)
@@ -393,7 +561,7 @@ public:
         req.path = QByteArray(path);
         req.headers = QList<QPair<QByteArray, QByteArray>>{
             {QByteArrayLiteral("Accept-Encoding"), QByteArrayLiteral("identity")},
-            {QByteArrayLiteral("Connection"), QByteArrayLiteral("close")},
+            {QByteArrayLiteral("Connection"), QByteArrayLiteral("keep-alive")},
             {QByteArrayLiteral("Host"), QByteArray(kYoutubeName)},
             {QByteArrayLiteral("User-Agent"), QByteArray(ua)},
         };
@@ -423,8 +591,32 @@ public:
         req.path = path.toUtf8();
         req.headers = QList<QPair<QByteArray, QByteArray>>{
             {QByteArrayLiteral("Accept-Encoding"), QByteArrayLiteral("identity")},
-            {QByteArrayLiteral("Connection"), QByteArrayLiteral("close")},
+            {QByteArrayLiteral("Connection"), QByteArrayLiteral("keep-alive")},
             {QByteArrayLiteral("Host"), req.host},
+            {QByteArrayLiteral("User-Agent"), QByteArray(ua)},
+        };
+        req.highPriority = highPriority;
+        start(req);
+    }
+
+    void getRange(const QUrl &url, qint64 rangeStart, qint64 rangeEnd,
+                  const char *ua, bool highPriority = false)
+    {
+        HttpRequest req;
+        req.verb = QByteArrayLiteral("GET");
+        const QString host = url.host();
+        QString path = url.path(QUrl::FullyEncoded);
+        if (url.hasQuery())
+            path += QLatin1Char('?') + url.query(QUrl::FullyEncoded);
+        req.host = host.toUtf8();
+        req.path = path.toUtf8();
+        req.headers = QList<QPair<QByteArray, QByteArray>>{
+            {QByteArrayLiteral("Accept-Encoding"), QByteArrayLiteral("identity")},
+            {QByteArrayLiteral("Connection"), QByteArrayLiteral("keep-alive")},
+            {QByteArrayLiteral("Host"), req.host},
+            {QByteArrayLiteral("Range"),
+             QByteArrayLiteral("bytes=") + QByteArray::number(rangeStart)
+                 + '-' + QByteArray::number(rangeEnd)},
             {QByteArrayLiteral("User-Agent"), QByteArray(ua)},
         };
         req.highPriority = highPriority;
@@ -441,7 +633,7 @@ public:
         req.body = jsonBody;
         QList<QPair<QByteArray, QByteArray>> headers{
             {QByteArrayLiteral("Accept-Encoding"), QByteArrayLiteral("identity")},
-            {QByteArrayLiteral("Connection"), QByteArrayLiteral("close")},
+            {QByteArrayLiteral("Connection"), QByteArrayLiteral("keep-alive")},
             {QByteArrayLiteral("Content-Type"), QByteArrayLiteral("application/json")},
             {QByteArrayLiteral("Cookie"), QByteArrayLiteral("CONSENT=YES+1")},
             {QByteArrayLiteral("Host"), QByteArray(kYoutubeName)},
@@ -539,9 +731,22 @@ private:
         const QByteArray reqHost =
             m_request.host.isEmpty() ? QByteArray(kYoutubeName) : m_request.host;
 
+        if (m_socket && m_socket->state() == QAbstractSocket::ConnectedState
+            && m_socket->isEncrypted() && m_keepAliveHost == reqHost) {
+            m_reusedSocket = true;
+            NT_DEBUG("E2E innertube keep-alive reuse host=%s\n",
+                     reqHost.constData());
+            onEncrypted(m_socket);
+            return;
+        }
+
+        m_reusedSocket = false;
+        m_keepAliveHost.clear();
         if (m_socket) {
+            m_socket->disconnect(this);
             m_socket->abort();
             m_socket->deleteLater();
+            m_socket = nullptr;
         }
         m_socket = new QSslSocket(this);
         const QSslSocket *current = m_socket;
@@ -561,6 +766,14 @@ private:
                 [this, current]() {
                     onDisconnected(current);
                 });
+
+        QHostAddress cachedIp;
+        if (lookupIpv4Cached(reqHost, &cachedIp)) {
+            m_keepAliveHost = reqHost;
+            m_socket->setPeerVerifyName(QString::fromUtf8(reqHost));
+            m_socket->connectToHostEncrypted(cachedIp.toString(), 443);
+            return;
+        }
 
         // Resolve the target host to an IPv4 address.
         QHostInfo::lookupHost(QString::fromUtf8(reqHost), this,
@@ -588,11 +801,14 @@ private:
                                                          .arg(QString::fromUtf8(reqHost)));
                                       return;
                                   }
+                                  if (ipv4.protocol() == QAbstractSocket::IPv4Protocol)
+                                      storeIpv4Cached(reqHost, ipv4);
                                   NT_DEBUG("E2E innertube ipv4=%s host=%s\n",
                                            ipv4.toString().toUtf8().constData(),
                                            reqHost.constData());
                                   if (current != m_socket)
                                       return;
+                                  m_keepAliveHost = reqHost;
                                   m_socket->setPeerVerifyName(QString::fromUtf8(reqHost));
                                   m_socket->connectToHostEncrypted(ipv4.toString(), 443);
                               });
@@ -600,7 +816,7 @@ private:
 
     void onEncrypted(const QSslSocket *current)
     {
-        if (current != m_socket)
+        if (current != m_socket || !m_inFlight)
             return;
         if (m_socket->state() != QAbstractSocket::ConnectedState)
             return;
@@ -618,7 +834,7 @@ private:
 
     void onReadyRead(const QSslSocket *current)
     {
-        if (current != m_socket)
+        if (current != m_socket || !m_inFlight)
             return;
         m_response += m_socket->readAll();
         if (m_responseHeaderSize < 0) {
@@ -626,30 +842,38 @@ private:
             if (headerEnd >= 0)
                 m_responseHeaderSize = headerEnd + 4;
         }
-        const int contentLength = m_responseContentLength();
-        if (m_responseHeaderSize >= 0 && contentLength >= 0 &&
-            m_response.size() >= m_responseHeaderSize + contentLength)
-            finish();
-    }
-
-    int m_responseContentLength() const
-    {
         if (m_responseHeaderSize < 0)
-            return -1;
+            return;
         const QByteArray head = m_response.left(m_responseHeaderSize);
-        const int idx = head.indexOf("Content-Length:");
-        if (idx < 0)
-            return -1;
-        int end = idx;
-        while (end < head.size() && head.at(end) != '\r' && head.at(end) != '\n')
-            ++end;
-        return head.mid(idx + 15, end - idx - 15).trimmed().toInt();
+        if (headerHasToken(head, QByteArrayLiteral("transfer-encoding"),
+                           QByteArrayLiteral("chunked"))) {
+            QByteArray decoded;
+            if (tryDechunkComplete(m_response, m_responseHeaderSize, &decoded))
+                finishWithBody(head, decoded, /*canKeepAlive=*/true);
+            return;
+        }
+        const qint64 contentLength = parseContentLengthHeader(head);
+        if (contentLength >= 0
+            && m_response.size() >= m_responseHeaderSize + contentLength) {
+            finishWithBody(head,
+                           m_response.mid(m_responseHeaderSize,
+                                          int(contentLength)),
+                           /*canKeepAlive=*/true);
+        }
     }
 
     void onDisconnected(const QSslSocket *current)
     {
         if (current != m_socket)
             return;
+        if (!m_inFlight) {
+            reset(nullptr);
+            return;
+        }
+        if (m_reusedSocket && m_response.isEmpty()) {
+            retryFreshSocket();
+            return;
+        }
         finish();
     }
 
@@ -657,6 +881,14 @@ private:
     {
         if (current != m_socket)
             return;
+        if (!m_inFlight) {
+            reset(nullptr);
+            return;
+        }
+        if (m_reusedSocket && m_response.isEmpty()) {
+            retryFreshSocket();
+            return;
+        }
         const bool wasRemoteClose =
             m_socket->error() == QAbstractSocket::RemoteHostClosedError;
         if (wasRemoteClose && m_responseHeaderSize >= 0) {
@@ -666,22 +898,54 @@ private:
         abortWithError(QStringLiteral("error de socket: %1").arg(m_socket->errorString()));
     }
 
+    void retryFreshSocket()
+    {
+        HttpRequest retryReq = std::move(m_request);
+        reset(nullptr);
+        m_queue.prepend(std::move(retryReq));
+        pump();
+    }
+
     void finish()
     {
         if (m_responseHeaderSize < 0) {
             abortWithError(QStringLiteral("respuesta sin cabeceras HTTP"));
             return;
         }
-        QByteArray head = m_response.left(m_responseHeaderSize);
+        const QByteArray head = m_response.left(m_responseHeaderSize);
         QByteArray body = m_response.mid(m_responseHeaderSize);
-        if (headIsChunked(head))
+        if (headerHasToken(head, QByteArrayLiteral("transfer-encoding"),
+                           QByteArrayLiteral("chunked")))
             body = dechunkBody(body);
+        finishWithBody(head, body, /*canKeepAlive=*/false);
+    }
+
+    void finishWithBody(const QByteArray &head, const QByteArray &body,
+                        bool canKeepAlive)
+    {
+        const bool serverClose = headerHasToken(
+            head, QByteArrayLiteral("connection"), QByteArrayLiteral("close"));
+        const bool keep = canKeepAlive && !serverClose && m_socket
+            && m_socket->state() == QAbstractSocket::ConnectedState
+            && m_socket->isEncrypted();
         const int status = statusFromHead(head);
         auto fn = std::move(m_request.result);
-        reset(nullptr);
+        if (keep) {
+            m_timeout->stop();
+            m_inFlight = false;
+            m_result = nullptr;
+            m_error = nullptr;
+            m_response.clear();
+            m_responseHeaderSize = -1;
+            m_reusedSocket = false;
+        } else {
+            reset(nullptr);
+        }
+        QPointer<Ipv4Https> self(this);
         if (fn)
             fn(status, body);
-        pump();
+        if (self)
+            pump();
     }
 
     static int statusFromHead(const QByteArray &head)
@@ -697,12 +961,6 @@ private:
         const QByteArray code = b > a ? statusLine.mid(a + 1, b - a - 1)
                                       : statusLine.mid(a + 1);
         return code.toInt();
-    }
-
-    static bool headIsChunked(const QByteArray &head)
-    {
-        const QByteArray h = head.toLower();
-        return h.contains("transfer-encoding: chunked");
     }
 
     // Decodes a transfer-encoding: chunked body (the one YouTube uses in
@@ -736,15 +994,19 @@ private:
     {
         auto fn = std::move(m_request.error);
         reset(nullptr);
+        QPointer<Ipv4Https> self(this);
         if (fn)
             fn(reason);
-        pump();
+        if (self)
+            pump();
     }
 
     void reset(QSslSocket *newSocket)
     {
         m_timeout->stop();
         m_inFlight = false;
+        m_reusedSocket = false;
+        m_keepAliveHost.clear();
         m_result = nullptr;
         m_error = nullptr;
         if (m_socket && m_socket != newSocket) {
@@ -760,6 +1022,8 @@ private:
     HttpRequest m_request;
     QByteArray m_response;
     int m_responseHeaderSize = -1;
+    QByteArray m_keepAliveHost;
+    bool m_reusedSocket = false;
     QString m_visitorData;
     ResultFn m_result = nullptr;
     ErrorFn m_error = nullptr;
@@ -773,18 +1037,29 @@ private:
 Innertube::Innertube(QObject *parent)
     : QObject(parent)
     , m_http(new Ipv4Https(this))
+    , m_browseHttp(new Ipv4Https(this))
+    , m_prefetchHttp(new Ipv4Https(this))
+    , m_hedgeHttp(new Ipv4Https(this))
+    , m_hedgeTimer(new QTimer(this))
 {
+    m_hedgeTimer->setSingleShot(true);
+    m_hedgeTimer->setInterval(kHedgeDelayMs);
+    connect(m_hedgeTimer, &QTimer::timeout, this,
+            &Innertube::launchHedgePlayer);
     loadHlsCacheFromDisk();
 }
 
 Innertube::~Innertube()
 {
+    abortHedge();
     m_http->abort();
+    m_browseHttp->abort();
+    m_prefetchHttp->abort();
 }
 
 bool Innertube::isBusy() const
 {
-    return m_http->isBusy();
+    return m_http->isBusy() || m_browseHttp->isBusy();
 }
 
 void Innertube::seedVisitorData(const QString &visitorData, qint64 expiresAt)
@@ -796,6 +1071,9 @@ void Innertube::seedVisitorData(const QString &visitorData, qint64 expiresAt)
     m_visitorData = visitorData;
     m_visitorExpiresAt = expiresAt;
     m_http->setVisitorId(visitorData);
+    m_browseHttp->setVisitorId(visitorData);
+    m_prefetchHttp->setVisitorId(visitorData);
+    m_hedgeHttp->setVisitorId(visitorData);
     NT_DEBUG("E2E innertube visitorData persistida ida=%d\n",
              visitorData.size());
 }
@@ -816,6 +1094,15 @@ void Innertube::rotateSession()
     m_visitorData.clear();
     m_visitorExpiresAt = 0;
     m_retryingVisitor = false;
+    m_http->setVisitorId(QString());
+    m_browseHttp->setVisitorId(QString());
+    m_prefetchHttp->setVisitorId(QString());
+    m_hedgeHttp->setVisitorId(QString());
+    m_prefetchHttp->abort();
+    m_prefetchInFlight = false;
+    m_prefetchVideoId.clear();
+    m_waitingPrefetch = false;
+    abortHedge();
     // Signed URLs cached from the previous session: all potentially gated.
     // Drop all of them (not just the video at hand, in case the user plays
     // another one with that cache) so the next fetchHls repeats the POST
@@ -828,7 +1115,7 @@ void Innertube::rotateSession()
 }
 
 void Innertube::fetchHls(const QString &videoId, int preferredClient,
-                         bool forceRefresh)
+                         bool forceRefresh, bool allowConsumed)
 {
     // Forced freshness: drop the cached entry (hlsUrl + adaptiveFormats with
     // their signed URLs) so the POST /player returns new URLs. Otherwise a
@@ -839,12 +1126,23 @@ void Innertube::fetchHls(const QString &videoId, int preferredClient,
         NT_DEBUG("E2E innertube hls cache invalidada id=%s\n",
                  videoId.toUtf8().constData());
     }
+    // If a different video was being resolved on the player lane, cancel it
+    // immediately so the new click does not queue behind an obsolete video.
+    if (m_hlsInFlight && m_flightVideoId != videoId) {
+        abortHedge();
+        m_waitingPrefetch = false;
+        m_sidxInFlight = false;
+        if (!m_visitorInFlight)
+            m_http->abort();
+        m_hlsInFlight = false;
+        mMasterInFlight = false;
+    }
     // Session cache: if there is already a signed, still-valid
-    // hlsManifestUrl, it is served instantly without repeating the player
-    // POST.
-    if (serveCachedHls(videoId)) {
-        NT_DEBUG("E2E innertube hls caché hit id=%s\n",
-                 videoId.toUtf8().constData());
+    // hlsManifestUrl (unused prefetch, or quality switch with allowConsumed),
+    // serve it instantly without repeating the player POST.
+    if (serveCachedHls(videoId, allowConsumed)) {
+        NT_DEBUG("E2E innertube hls caché hit id=%s allowConsumed=%d\n",
+                 videoId.toUtf8().constData(), allowConsumed ? 1 : 0);
         return;
     }
     // Single-flight: if a player request is already in flight for this
@@ -860,6 +1158,7 @@ void Innertube::fetchHls(const QString &videoId, int preferredClient,
     m_flightVideoId = videoId;
     m_hlsInFlight = true;
     mMasterInFlight = false;
+    m_sidxInFlight = false;
     m_videoId = videoId;
     m_retryingVisitor = false;
     m_lastWinClient = -1;
@@ -868,6 +1167,23 @@ void Innertube::fetchHls(const QString &videoId, int preferredClient,
     if (preferredClient >= 0 && preferredClient < kPlayerClientCount)
         m_clientIndex = preferredClient;
     m_hlsStartMs = QDateTime::currentMSecsSinceEpoch();
+
+    // Coalesce with an in-flight prefetch for the exact same videoId if its
+    // /player response has not arrived yet.
+    if (!forceRefresh && m_prefetchInFlight && m_prefetchVideoId == videoId
+        && !m_hlsCache.contains(videoId)) {
+        m_waitingPrefetch = true;
+        NT_DEBUG("E2E innertube fetchHls coalesce prefetch id=%s\n",
+                 videoId.toUtf8().constData());
+        return;
+    }
+    if (m_prefetchInFlight && m_prefetchVideoId != videoId) {
+        m_prefetchHttp->abort();
+        m_prefetchInFlight = false;
+        m_prefetchVideoId.clear();
+    }
+    m_waitingPrefetch = false;
+
     NT_DEBUG("E2E innertube fetchHls id=%s client=%s\n",
              videoId.toUtf8().constData(), kPlayerClients[m_clientIndex].name);
     if (!hasFreshVisitor()) {
@@ -900,21 +1216,20 @@ void Innertube::fetchAdaptiveFormats(const QString &videoId, bool forceRefresh)
         emit formatsReady(videoId, it->adaptiveFormats, it->durationSeconds);
         return;
     }
-    // No cache: the POST /player is repeated. It is NOT the fetchHls of the
-    // player (that one has the single-flight and would do nothing when the
-    // player already has a request in flight).
+    // No cache: the POST /player is repeated on the browse/downloader lane so
+    // it never collides with active player requests.
     NT_DEBUG("E2E innertube formatos POST id=%s\n",
              videoId.toUtf8().constData());
-    m_http->setResult([this, videoId](int status, const QByteArray &body) {
+    m_browseHttp->setResult([this, videoId](int status, const QByteArray &body) {
         NT_DEBUG("E2E innertube formatos HTTP status=%d size=%d\n", status,
                  body.size());
         handleFormatsForDownloader(videoId, status == 200, body);
     });
-    m_http->setError([this, videoId](const QString &reason) {
+    m_browseHttp->setError([this, videoId](const QString &reason) {
         handleFormatsForDownloader(videoId, false, reason.toUtf8());
     });
-    m_http->setTimeoutMs(kPlayerTimeoutMs);
-    m_http->setVisitorId(m_visitorData);
+    m_browseHttp->setTimeoutMs(kPlayerTimeoutMs);
+    m_browseHttp->setVisitorId(m_visitorData);
 
     const PlayerClient &pc = kPlayerClients[0];
     const QJsonObject client = clientContext(pc, m_visitorData, m_hl);
@@ -926,8 +1241,8 @@ void Innertube::fetchAdaptiveFormats(const QString &videoId, bool forceRefresh)
         {QStringLiteral("contentCheckOk"), true},
     };
     const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
-    m_http->post(kPlayerEndpoint, json, pc.ua, pc.clientId, pc.version,
-                 nullptr, nullptr, nullptr);
+    m_browseHttp->post(kPlayerEndpoint, json, pc.ua, pc.clientId, pc.version,
+                       nullptr, nullptr, nullptr);
 }
 
 void Innertube::handleFormatsForDownloader(const QString &videoId, bool ok,
@@ -959,8 +1274,420 @@ void Innertube::handleFormatsForDownloader(const QString &videoId, bool ok,
     entry.durationSeconds = duration;
     entry.expiresAt = QDateTime::currentSecsSinceEpoch() + 6 * 3600;
     entry.clientIndex = 0;
+    entry.fetchedAtMs = QDateTime::currentMSecsSinceEpoch();
+    entry.consumed = true;
     m_hlsCache.insert(videoId, entry);
+    evictOldCacheEntries();
     emit formatsReady(videoId, formats, duration);
+}
+
+QVector<Av1Fragment> Innertube::parseAv1Sidx(const QByteArray &indexBox,
+                                             qint64 *firstOffsetOut)
+{
+    if (firstOffsetOut)
+        *firstOffsetOut = 0;
+    QVector<Av1Fragment> frags;
+    const int at = indexBox.indexOf("sidx");
+    if (at < 4)
+        return frags;
+    const int boxStart = at - 4;
+    auto rd32 = [&indexBox](int o) -> quint32 {
+        return (quint32(quint8(indexBox[o])) << 24)
+               | (quint32(quint8(indexBox[o + 1])) << 16)
+               | (quint32(quint8(indexBox[o + 2])) << 8)
+               | quint32(quint8(indexBox[o + 3]));
+    };
+    const quint32 boxSize = rd32(boxStart);
+    if (boxSize < 32 || boxStart + int(boxSize) > indexBox.size())
+        return frags;
+    int p = boxStart + 8;
+    const quint32 verFlags = rd32(p);
+    p += 4; // version + flags
+    p += 4; // reference_ID
+    const quint32 timescale = rd32(p);
+    p += 4;
+    qint64 firstOffset = 0;
+    if ((verFlags >> 24) == 0) {
+        p += 4; // earliest_presentation_time
+        firstOffset = rd32(p);
+        p += 4;
+    } else {
+        p += 8;
+        firstOffset = (qint64(rd32(p)) << 32) | rd32(p + 4);
+        p += 8;
+    }
+    if (timescale == 0)
+        return frags;
+    p += 2; // reserved
+    const int count = int((quint32(quint8(indexBox[p])) << 8)
+                          | quint32(quint8(indexBox[p + 1])));
+    p += 2;
+    if (p + count * 12 > boxStart + int(boxSize))
+        return frags;
+    frags.reserve(count);
+    for (int i = 0; i < count; ++i) {
+        Av1Fragment f;
+        f.size = qint64(rd32(p) & 0x7fffffffu);
+        f.duration = double(rd32(p + 4)) / double(timescale);
+        p += 12;
+        if (f.size <= 0)
+            return {};
+        frags.append(f);
+    }
+    if (firstOffsetOut)
+        *firstOffsetOut = firstOffset;
+    return frags;
+}
+
+bool Innertube::cachedAv1Sidx(const QString &videoId, int itag,
+                              QVector<Av1Fragment> *fragsOut,
+                              qint64 *startOut) const
+{
+    const auto it = m_hlsCache.constFind(videoId);
+    if (it == m_hlsCache.constEnd() || it->av1Itag != itag
+        || it->av1Fragments.isEmpty())
+        return false;
+    if (fragsOut)
+        *fragsOut = it->av1Fragments;
+    if (startOut)
+        *startOut = it->av1FragmentsStart;
+    return true;
+}
+
+void Innertube::cacheAv1Sidx(const QString &videoId, int itag,
+                             const QVector<Av1Fragment> &frags, qint64 start)
+{
+    if (frags.isEmpty())
+        return;
+    auto it = m_hlsCache.find(videoId);
+    if (it == m_hlsCache.end())
+        return;
+    it->av1Itag = itag;
+    it->av1Fragments = frags;
+    it->av1FragmentsStart = start;
+}
+
+void Innertube::fetchAv1Sidx(const QString &videoId, int itag,
+                             const QString &url, qint64 start, qint64 end)
+{
+    QVector<Av1Fragment> cached;
+    qint64 cachedStart = -1;
+    if (cachedAv1Sidx(videoId, itag, &cached, &cachedStart)) {
+        emit av1SidxReady(videoId, itag, cached, cachedStart);
+        return;
+    }
+    const QUrl parsed(url);
+    if (!parsed.isValid() || end < start) {
+        emit av1SidxReady(videoId, itag, {}, -1);
+        return;
+    }
+    m_sidxInFlight = true;
+    m_sidxVideoId = videoId;
+    m_sidxItag = itag;
+    m_http->setTimeoutMs(3000);
+    m_http->setResult([this, videoId, itag, end](int status,
+                                                 const QByteArray &body) {
+        m_sidxInFlight = false;
+        QVector<Av1Fragment> frags;
+        qint64 fragsStart = -1;
+        if ((status == 200 || status == 206) && !body.isEmpty()) {
+            qint64 firstOff = 0;
+            frags = parseAv1Sidx(body, &firstOff);
+            if (!frags.isEmpty()) {
+                fragsStart = end + 1 + firstOff;
+                cacheAv1Sidx(videoId, itag, frags, fragsStart);
+            }
+        }
+        NT_DEBUG("E2E innertube sidx async id=%s itag=%d frags=%d\n",
+                 videoId.toUtf8().constData(), itag, frags.size());
+        emit av1SidxReady(videoId, itag, frags, fragsStart);
+    });
+    m_http->setError([this, videoId, itag](const QString &) {
+        m_sidxInFlight = false;
+        emit av1SidxReady(videoId, itag, {}, -1);
+    });
+    m_http->getRange(parsed, start, end, kChromeUA, /*highPriority=*/true);
+}
+
+void Innertube::evictOldCacheEntries()
+{
+    while (m_hlsCache.size() > kMaxHlsCacheEntries) {
+        auto oldest = m_hlsCache.begin();
+        for (auto it = m_hlsCache.begin(); it != m_hlsCache.end(); ++it) {
+            if (it->fetchedAtMs < oldest->fetchedAtMs)
+                oldest = it;
+        }
+        m_hlsCache.erase(oldest);
+    }
+}
+
+void Innertube::prefetchPlayer(const QString &videoId, int maxHeight,
+                               bool preferAv1)
+{
+    if (videoId.size() != 11)
+        return;
+    if (m_hlsInFlight && m_flightVideoId == videoId)
+        return;
+    if (m_prefetchInFlight && m_prefetchVideoId == videoId)
+        return;
+    if (!hasFreshVisitor())
+        return;
+
+    const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    const auto existing = m_hlsCache.constFind(videoId);
+    if (existing != m_hlsCache.constEnd() && !existing->hlsUrl.isEmpty()
+        && !existing->consumed && existing->fetchedAtMs > 0
+        && (nowMs - existing->fetchedAtMs) <= kPrefetchMaxAgeMs
+        && !(existing->expiresAt > 0 && nowSec >= existing->expiresAt)) {
+        return;
+    }
+
+    if (m_prefetchInFlight) {
+        m_prefetchHttp->abort();
+        m_prefetchInFlight = false;
+    }
+
+    m_prefetchInFlight = true;
+    m_prefetchVideoId = videoId;
+    m_prefetchMaxHeight = maxHeight;
+    m_prefetchPreferAv1 = preferAv1;
+    NT_DEBUG("E2E innertube prefetch start id=%s maxH=%d av1=%d\n",
+             videoId.toUtf8().constData(), maxHeight, preferAv1 ? 1 : 0);
+
+    m_prefetchHttp->setResult([this, videoId, maxHeight, preferAv1](
+                                  int status, const QByteArray &body) {
+        handlePrefetchPlayer(videoId, maxHeight, preferAv1, status == 200,
+                             body);
+    });
+    m_prefetchHttp->setError([this, videoId, maxHeight, preferAv1](
+                                 const QString &) {
+        handlePrefetchPlayer(videoId, maxHeight, preferAv1, false,
+                             QByteArray());
+    });
+    m_prefetchHttp->setTimeoutMs(kPlayerTimeoutMs);
+    m_prefetchHttp->setVisitorId(m_visitorData);
+
+    const PlayerClient &pc = kPlayerClients[0];
+    const QJsonObject client = clientContext(pc, m_visitorData, m_hl);
+    const QJsonObject body{
+        {QStringLiteral("context"),
+         QJsonObject{{QStringLiteral("client"), client}}},
+        {QStringLiteral("playbackContext"),
+         QJsonObject{{QStringLiteral("contentPlaybackContext"),
+                      QJsonObject{{QStringLiteral("signatureTimestamp"),
+                                   static_cast<qint64>(
+                                       QDateTime::currentSecsSinceEpoch()
+                                           / 86400
+                                       - 1)}}}}},
+        {QStringLiteral("videoId"), videoId},
+        {QStringLiteral("contentCheckOk"), true},
+        {QStringLiteral("racyCheckOk"), true},
+    };
+    const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
+    m_prefetchHttp->post(kPlayerEndpoint, json, pc.ua, pc.clientId, pc.version,
+                         nullptr, nullptr, nullptr);
+}
+
+void Innertube::handlePrefetchPlayer(const QString &videoId, int maxHeight,
+                                     bool preferAv1, bool ok,
+                                     const QByteArray &body)
+{
+    if (m_prefetchVideoId != videoId)
+        return;
+
+    auto fallbackWaiting = [this, videoId]() {
+        m_prefetchInFlight = false;
+        m_prefetchVideoId.clear();
+        if (m_waitingPrefetch && m_flightVideoId == videoId) {
+            m_waitingPrefetch = false;
+            if (!hasFreshVisitor()) {
+                m_playerPending = true;
+                fetchVisitorData();
+            } else {
+                requestPlayer();
+            }
+        }
+    };
+
+    if (!ok) {
+        fallbackWaiting();
+        return;
+    }
+    QJsonObject root;
+    if (!parseJsonObject(body, &root)) {
+        fallbackWaiting();
+        return;
+    }
+    const QString status = root.value(QStringLiteral("playabilityStatus"))
+                               .toObject()
+                               .value(QStringLiteral("status"))
+                               .toString();
+    const QString gotId = root.value(QStringLiteral("videoDetails"))
+                              .toObject()
+                              .value(QStringLiteral("videoId"))
+                              .toString();
+    const QJsonObject streamingData =
+        root.value(QStringLiteral("streamingData")).toObject();
+    const QString hls =
+        streamingData.value(QStringLiteral("hlsManifestUrl")).toString();
+    if (status != QLatin1String("OK") || gotId != videoId || hls.isEmpty()) {
+        fallbackWaiting();
+        return;
+    }
+
+    const QVector<int> heights = videoHeights(streamingData);
+    const QJsonArray adaptiveFormats =
+        streamingData.value(QStringLiteral("adaptiveFormats")).toArray();
+    int durationSeconds = root.value(QStringLiteral("videoDetails"))
+                              .toObject()
+                              .value(QStringLiteral("lengthSeconds"))
+                              .toInt();
+    if (durationSeconds <= 0 && !adaptiveFormats.isEmpty()) {
+        const QString u =
+            adaptiveFormats.first().toObject().value(QStringLiteral("url")).toString();
+        const int pos = u.indexOf(QLatin1String("dur="));
+        if (pos >= 0) {
+            const QString tail = u.mid(pos + 4);
+            bool durOk = false;
+            const double d = tail.left(tail.indexOf(QLatin1Char('&'))).toDouble(&durOk);
+            if (durOk && d > 0)
+                durationSeconds = int(qFloor(d));
+        }
+    }
+    const bool isLive = root.value(QStringLiteral("videoDetails"))
+                            .toObject()
+                            .value(QStringLiteral("isLive"))
+                            .toBool();
+
+    Ipv4Https::prewarmDns(QUrl(hls).host());
+    if (!adaptiveFormats.isEmpty()) {
+        const QString mediaUrl =
+            adaptiveFormats.first().toObject().value(QStringLiteral("url")).toString();
+        if (!mediaUrl.isEmpty())
+            Ipv4Https::prewarmDns(QUrl(mediaUrl).host());
+    }
+
+    HlsCacheEntry entry;
+    entry.hlsUrl = hls;
+    entry.heights = heights;
+    entry.expiresAt = expireFromUrl(hls);
+    entry.clientIndex = 0;
+    entry.adaptiveFormats = adaptiveFormats;
+    entry.durationSeconds = durationSeconds;
+    entry.isLive = isLive;
+    entry.fetchedAtMs = QDateTime::currentMSecsSinceEpoch();
+    entry.consumed = false;
+    m_hlsCache.insert(videoId, entry);
+    evictOldCacheEntries();
+    NT_DEBUG("E2E innertube prefetch player ok id=%s alturas=%d\n",
+             videoId.toUtf8().constData(), heights.size());
+
+    if (m_waitingPrefetch && m_flightVideoId == videoId) {
+        m_waitingPrefetch = false;
+        m_prefetchInFlight = false;
+        m_prefetchVideoId.clear();
+        m_hlsInFlight = false;
+        if (!serveCachedHls(videoId, /*allowConsumed=*/false)) {
+            m_hlsInFlight = true;
+            requestPlayer();
+        }
+        return;
+    }
+
+    // Step 2 of background prefetch: warm AV1 sidx or HLS master body.
+    if (preferAv1) {
+        QJsonObject bestAv1;
+        int bestH = 0;
+        for (const QJsonValue &val : adaptiveFormats) {
+            const QJsonObject f = val.toObject();
+            const QString mime = f.value(QStringLiteral("mimeType")).toString();
+            if (!mime.contains(QLatin1String("av01")))
+                continue;
+            if (f.value(QStringLiteral("url")).toString().isEmpty())
+                continue;
+            const int h = f.value(QStringLiteral("height")).toInt();
+            if (h <= 0 || h > maxHeight)
+                continue;
+            if (f.value(QStringLiteral("initRange")).toObject().isEmpty())
+                continue;
+            if (h > bestH) {
+                bestH = h;
+                bestAv1 = f;
+            }
+        }
+        if (!bestAv1.isEmpty()) {
+            const int itag = bestAv1.value(QStringLiteral("itag")).toInt();
+            const QJsonObject idx =
+                bestAv1.value(QStringLiteral("indexRange")).toObject();
+            const qint64 is =
+                idx.value(QStringLiteral("start")).toString().toLongLong();
+            const qint64 ie =
+                idx.value(QStringLiteral("end")).toString().toLongLong();
+            const QString av1Url =
+                bestAv1.value(QStringLiteral("url")).toString();
+            if (ie > is && ie - is < 1024 * 1024) {
+                m_prefetchHttp->setTimeoutMs(3000);
+                m_prefetchHttp->setResult([this, videoId, itag, ie](
+                                              int st, const QByteArray &box) {
+                    if (m_prefetchVideoId == videoId) {
+                        m_prefetchInFlight = false;
+                        m_prefetchVideoId.clear();
+                    }
+                    if ((st == 200 || st == 206) && !box.isEmpty()) {
+                        qint64 firstOff = 0;
+                        const QVector<Av1Fragment> frags =
+                            parseAv1Sidx(box, &firstOff);
+                        if (!frags.isEmpty()) {
+                            cacheAv1Sidx(videoId, itag, frags,
+                                         ie + 1 + firstOff);
+                            NT_DEBUG("E2E innertube prefetch sidx ok id=%s "
+                                     "frags=%d\n",
+                                     videoId.toUtf8().constData(),
+                                     frags.size());
+                        }
+                    }
+                });
+                m_prefetchHttp->setError([this, videoId](const QString &) {
+                    if (m_prefetchVideoId == videoId) {
+                        m_prefetchInFlight = false;
+                        m_prefetchVideoId.clear();
+                    }
+                });
+                m_prefetchHttp->getRange(QUrl(av1Url), is, ie, kChromeUA);
+                return;
+            }
+        }
+    }
+
+    const QUrl masterUrl(hls);
+    if (!masterUrl.isValid() || masterUrl.scheme() != QLatin1String("https")) {
+        m_prefetchInFlight = false;
+        m_prefetchVideoId.clear();
+        return;
+    }
+    m_prefetchHttp->setTimeoutMs(kMasterTimeoutMs);
+    m_prefetchHttp->setResult([this, videoId](int st, const QByteArray &mBody) {
+        if (m_prefetchVideoId == videoId) {
+            m_prefetchInFlight = false;
+            m_prefetchVideoId.clear();
+        }
+        if (st == 200 && !mBody.isEmpty()) {
+            auto it = m_hlsCache.find(videoId);
+            if (it != m_hlsCache.end()) {
+                it->masterBody = mBody;
+                NT_DEBUG("E2E innertube prefetch master ok id=%s len=%d\n",
+                         videoId.toUtf8().constData(), mBody.size());
+            }
+        }
+    });
+    m_prefetchHttp->setError([this, videoId](const QString &) {
+        if (m_prefetchVideoId == videoId) {
+            m_prefetchInFlight = false;
+            m_prefetchVideoId.clear();
+        }
+    });
+    m_prefetchHttp->getUrl(masterUrl, kVisionOSUA);
 }
 
 void Innertube::fetchMaster(const QString &videoId, const QString &masterUrl)
@@ -1028,6 +1755,10 @@ void Innertube::fetchVisitorData()
         m_visitorData = visitorData;
         m_visitorExpiresAt = QDateTime::currentSecsSinceEpoch() + 2592000;
         m_visitorDataFreshRun = true;
+        m_http->setVisitorId(m_visitorData);
+        m_browseHttp->setVisitorId(m_visitorData);
+        m_prefetchHttp->setVisitorId(m_visitorData);
+        m_hedgeHttp->setVisitorId(m_visitorData);
         NT_DEBUG("E2E innertube visitorData sw.js_data len=%d\n",
                  visitorData.size());
         emit visitorDataReady(m_visitorData, m_visitorExpiresAt);
@@ -1049,6 +1780,10 @@ void Innertube::useFallbackVisitorData()
 {
     m_visitorData = QString::fromLatin1(kFallbackVisitorData);
     m_visitorExpiresAt = QDateTime::currentSecsSinceEpoch() + 2592000;
+    m_http->setVisitorId(m_visitorData);
+    m_browseHttp->setVisitorId(m_visitorData);
+    m_prefetchHttp->setVisitorId(m_visitorData);
+    m_hedgeHttp->setVisitorId(m_visitorData);
     // Mark as "fresh in this session" on the fallback too: it keeps the Home
     // from retrying sw.js_data on every reload while the endpoint is down
     // (the fixed fallback is already usable).
@@ -1178,7 +1913,7 @@ void Innertube::fetchCurrentDetail(const QString &videoId)
 void Innertube::requestCurrentDetail()
 {
     const QString videoId = m_currentDetailVideoId;
-    m_http->setResult([this, videoId](int status, const QByteArray &body) {
+    m_browseHttp->setResult([this, videoId](int status, const QByteArray &body) {
         QString title;
         QString description;
         if (status == 200) {
@@ -1193,14 +1928,14 @@ void Innertube::requestCurrentDetail()
                  title.size(), description.size());
         emit currentDetailReady(videoId, title, description);
     });
-    m_http->setError([this, videoId](const QString &reason) {
+    m_browseHttp->setError([this, videoId](const QString &reason) {
         m_currentDetailInFlight = false;
         NT_DEBUG("E2E innertube currentDetail err: %s\n",
                  reason.toUtf8().constData());
         emit currentDetailReady(videoId, QString(), QString());
     });
-    m_http->setTimeoutMs(kPlayerTimeoutMs);
-    m_http->setVisitorId(m_visitorData);
+    m_browseHttp->setTimeoutMs(kPlayerTimeoutMs);
+    m_browseHttp->setVisitorId(m_visitorData);
 
     const PlayerClient &pc = kPlayerClients[0]; // VISIONOS
     const QJsonObject client = clientContext(pc, m_visitorData, m_hl);
@@ -1212,8 +1947,8 @@ void Innertube::requestCurrentDetail()
         {QStringLiteral("contentCheckOk"), true},
     };
     const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
-    m_http->post(kNextEndpoint, json, pc.ua, pc.clientId, pc.version,
-                 nullptr, nullptr, nullptr);
+    m_browseHttp->post(kNextEndpoint, json, pc.ua, pc.clientId, pc.version,
+                       nullptr, nullptr, nullptr);
 }
 
 // videoMetadataRenderer of the /next: title and description in the
@@ -1333,16 +2068,16 @@ void Innertube::parseCurrentDetail(const QJsonObject &root, QString *title,
 void Innertube::requestNext()
 {
     const QString videoId = m_nextVideoId;
-    m_http->setResult([this, videoId](int status, const QByteArray &body) {
+    m_browseHttp->setResult([this, videoId](int status, const QByteArray &body) {
         NT_DEBUG("E2E innertube next HTTP status=%d client=%s\n", status,
                  kPlayerClients[m_nextClientIndex].name);
         handleNext(videoId, status == 200, QString(), body);
     });
-    m_http->setError([this, videoId](const QString &reason) {
+    m_browseHttp->setError([this, videoId](const QString &reason) {
         handleNext(videoId, false, reason, QByteArray());
     });
-    m_http->setTimeoutMs(kPlayerTimeoutMs);
-    m_http->setVisitorId(m_visitorData);
+    m_browseHttp->setTimeoutMs(kPlayerTimeoutMs);
+    m_browseHttp->setVisitorId(m_visitorData);
 
     const PlayerClient &pc = kPlayerClients[m_nextClientIndex];
     const QJsonObject client = clientContext(pc, m_visitorData, m_hl);
@@ -1360,8 +2095,8 @@ void Innertube::requestNext()
         {QStringLiteral("contentCheckOk"), true},
     };
     const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
-    m_http->post(kNextEndpoint, json, pc.ua, pc.clientId, pc.version,
-                 pc.embed ? pc.embedUrl : nullptr, nullptr, nullptr);
+    m_browseHttp->post(kNextEndpoint, json, pc.ua, pc.clientId, pc.version,
+                       pc.embed ? pc.embedUrl : nullptr, nullptr, nullptr);
 }
 
 void Innertube::handleNext(const QString &videoId, bool ok,
@@ -1495,16 +2230,16 @@ void Innertube::fetchRadioMore()
 void Innertube::requestRadio()
 {
     const QString videoId = m_radioVideoId;
-    m_http->setResult([this, videoId](int status, const QByteArray &body) {
+    m_browseHttp->setResult([this, videoId](int status, const QByteArray &body) {
         NT_DEBUG("E2E innertube radio HTTP status=%d client=%s\n", status,
                  kPlayerClients[m_radioClientIndex].name);
         handleRadio(videoId, status == 200, QString(), body);
     });
-    m_http->setError([this, videoId](const QString &reason) {
+    m_browseHttp->setError([this, videoId](const QString &reason) {
         handleRadio(videoId, false, reason, QByteArray());
     });
-    m_http->setTimeoutMs(kPlayerTimeoutMs);
-    m_http->setVisitorId(m_visitorData);
+    m_browseHttp->setTimeoutMs(kPlayerTimeoutMs);
+    m_browseHttp->setVisitorId(m_visitorData);
 
     const PlayerClient &pc = kPlayerClients[m_radioClientIndex];
     const QJsonObject client = clientContext(pc, m_visitorData, m_hl);
@@ -1537,8 +2272,8 @@ void Innertube::requestRadio()
         };
     }
     const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
-    m_http->post(kNextEndpoint, json, pc.ua, pc.clientId, pc.version,
-                 pc.embed ? pc.embedUrl : nullptr, nullptr, nullptr);
+    m_browseHttp->post(kNextEndpoint, json, pc.ua, pc.clientId, pc.version,
+                       pc.embed ? pc.embedUrl : nullptr, nullptr, nullptr);
 }
 
 void Innertube::handleRadio(const QString &videoId, bool ok,
@@ -1656,16 +2391,16 @@ void Innertube::requestRadioWeb(const QString &videoId)
     // without this a concurrent fetchRadio would launch another request and
     // overwrite these callbacks.
     m_radioInFlight = true;
-    m_http->setResult([this, videoId](int status, const QByteArray &body) {
+    m_browseHttp->setResult([this, videoId](int status, const QByteArray &body) {
         NT_DEBUG("E2E innertube radioWeb HTTP status=%d size=%d\n", status,
                  body.size());
         handleRadioWeb(videoId, status == 200, body);
     });
-    m_http->setError([this, videoId](const QString &reason) {
+    m_browseHttp->setError([this, videoId](const QString &reason) {
         handleRadioWeb(videoId, false, reason.toUtf8());
     });
-    m_http->setTimeoutMs(kPlayerTimeoutMs);
-    m_http->setVisitorId(m_visitorData);
+    m_browseHttp->setTimeoutMs(kPlayerTimeoutMs);
+    m_browseHttp->setVisitorId(m_visitorData);
 
     const QJsonObject client = webClientContext(m_visitorData, m_hl);
     const QJsonObject body{
@@ -1674,8 +2409,8 @@ void Innertube::requestRadioWeb(const QString &videoId)
         {QStringLiteral("videoId"), videoId},
     };
     const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
-    m_http->post(kNextEndpoint, json, kChromeUA, kWebClientId, kWebClientVersion,
-                 nullptr, nullptr, nullptr);
+    m_browseHttp->post(kNextEndpoint, json, kChromeUA, kWebClientId,
+                       kWebClientVersion, nullptr, nullptr, nullptr);
 }
 
 // The next batch of the mix, with the continuation token: it is asked when
@@ -1683,16 +2418,16 @@ void Innertube::requestRadioWeb(const QString &videoId)
 void Innertube::requestRadioWebMore(const QString &videoId,
                                      const QString &continuation)
 {
-    m_http->setResult([this, videoId](int status, const QByteArray &body) {
+    m_browseHttp->setResult([this, videoId](int status, const QByteArray &body) {
         NT_DEBUG("E2E innertube radioWebMore HTTP status=%d size=%d\n", status,
                  body.size());
         handleRadioWeb(videoId, status == 200, body);
     });
-    m_http->setError([this, videoId](const QString &reason) {
+    m_browseHttp->setError([this, videoId](const QString &reason) {
         handleRadioWeb(videoId, false, reason.toUtf8());
     });
-    m_http->setTimeoutMs(kPlayerTimeoutMs);
-    m_http->setVisitorId(m_visitorData);
+    m_browseHttp->setTimeoutMs(kPlayerTimeoutMs);
+    m_browseHttp->setVisitorId(m_visitorData);
 
     const QJsonObject client = webClientContext(m_visitorData, m_hl);
     const QJsonObject body{
@@ -1701,8 +2436,8 @@ void Innertube::requestRadioWebMore(const QString &videoId,
         {QStringLiteral("continuation"), continuation},
     };
     const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
-    m_http->post(kNextEndpoint, json, kChromeUA, kWebClientId, kWebClientVersion,
-                 nullptr, nullptr, nullptr);
+    m_browseHttp->post(kNextEndpoint, json, kChromeUA, kWebClientId,
+                       kWebClientVersion, nullptr, nullptr, nullptr);
 }
 
 void Innertube::handleRadioWeb(const QString &videoId, bool ok,
@@ -1814,16 +2549,16 @@ void Innertube::fetchHomeMore()
 
 void Innertube::requestHome(const QString &continuation)
 {
-    m_http->setResult([this, continuation](int status, const QByteArray &body) {
+    m_browseHttp->setResult([this, continuation](int status, const QByteArray &body) {
         NT_DEBUG("E2E innertube home HTTP status=%d size=%d\n", status,
                  body.size());
         handleHome(status == 200, QString(), body, !continuation.isEmpty());
     });
-    m_http->setError([this, continuation](const QString &reason) {
+    m_browseHttp->setError([this, continuation](const QString &reason) {
         handleHome(false, reason, QByteArray(), !continuation.isEmpty());
     });
-    m_http->setTimeoutMs(kPlayerTimeoutMs);
-    m_http->setVisitorId(m_visitorData);
+    m_browseHttp->setTimeoutMs(kPlayerTimeoutMs);
+    m_browseHttp->setVisitorId(m_visitorData);
 
     // VISIONOS: the only tested client that returns the real Home feed
     // (62 compactVideoRenderer in PROOF 1). No cascade: on failure/500, retry
@@ -1844,8 +2579,8 @@ void Innertube::requestHome(const QString &continuation)
         };
     }
     const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
-    m_http->post(kBrowseEndpoint, json, pc.ua, pc.clientId, pc.version,
-                 nullptr, nullptr, nullptr);
+    m_browseHttp->post(kBrowseEndpoint, json, pc.ua, pc.clientId, pc.version,
+                       nullptr, nullptr, nullptr);
 }
 
 void Innertube::handleHome(bool ok, const QString &error,
@@ -1922,16 +2657,16 @@ void Innertube::fetchChannelVideos(const QString &channelId)
 void Innertube::requestChannel()
 {
     const QString channelId = m_channelId;
-    m_http->setResult([this, channelId](int status, const QByteArray &body) {
+    m_browseHttp->setResult([this, channelId](int status, const QByteArray &body) {
         NT_DEBUG("E2E innertube channel HTTP status=%d size=%d id=%s\n",
                  status, body.size(), channelId.toUtf8().constData());
         handleChannel(status == 200, QString(), body);
     });
-    m_http->setError([this](const QString &reason) {
+    m_browseHttp->setError([this](const QString &reason) {
         handleChannel(false, reason, QByteArray());
     });
-    m_http->setTimeoutMs(kPlayerTimeoutMs);
-    m_http->setVisitorId(m_visitorData);
+    m_browseHttp->setTimeoutMs(kPlayerTimeoutMs);
+    m_browseHttp->setVisitorId(m_visitorData);
 
     const PlayerClient &pc = kPlayerClients[0];
     const QJsonObject client = clientContext(pc, m_visitorData, m_hl);
@@ -1941,8 +2676,8 @@ void Innertube::requestChannel()
         {QStringLiteral("params"), QString::fromLatin1(kChannelVideosParams)},
     };
     const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
-    m_http->post(kBrowseEndpoint, json, pc.ua, pc.clientId, pc.version,
-                 nullptr, nullptr, nullptr);
+    m_browseHttp->post(kBrowseEndpoint, json, pc.ua, pc.clientId, pc.version,
+                       nullptr, nullptr, nullptr);
 }
 
 void Innertube::handleChannel(bool ok, const QString &error,
@@ -2045,20 +2780,20 @@ void Innertube::fetchSuggest(const QString &query)
     const QString url = QLatin1String(kSuggestUrl)
         + QString::fromLatin1(QUrl::toPercentEncoding(q));
 
-    m_http->setResult([this, q](int status, const QByteArray &body) {
+    m_browseHttp->setResult([this, q](int status, const QByteArray &body) {
         NT_DEBUG("E2E suggest q=%s HTTP %d size=%d\n", q.toUtf8().constData(),
                  status, body.size());
         handleSuggest(q, status == 200, body);
     });
-    m_http->setError([this, q](const QString &reason) {
+    m_browseHttp->setError([this, q](const QString &reason) {
         NT_DEBUG("E2E suggest q=%s err: %s\n", q.toUtf8().constData(),
                  reason.toUtf8().constData());
         handleSuggest(q, false, QByteArray());
     });
-    m_http->setTimeoutMs(8000); // type-ahead: expires sooner than a search
+    m_browseHttp->setTimeoutMs(8000); // type-ahead: expires sooner than a search
     // getUrl() validates TLS against the URL's own host, so it works for
-    // suggestqueries.google.com without touching the transport.
-    m_http->getUrl(QUrl(url), kChromeUA);
+    // suggestqueries.google.com without touching the player transport.
+    m_browseHttp->getUrl(QUrl(url), kChromeUA);
 }
 
 void Innertube::handleSuggest(const QString &query, bool ok,
@@ -2078,16 +2813,16 @@ void Innertube::handleSuggest(const QString &query, bool ok,
 void Innertube::requestSearch(bool more)
 {
     const QString query = m_searchQuery;
-    m_http->setResult([this, query, more](int status, const QByteArray &body) {
+    m_browseHttp->setResult([this, query, more](int status, const QByteArray &body) {
         NT_DEBUG("E2E innertube search HTTP status=%d size=%d\n", status,
                  body.size());
         handleSearch(query, status == 200, QString(), body, more);
     });
-    m_http->setError([this, query, more](const QString &reason) {
+    m_browseHttp->setError([this, query, more](const QString &reason) {
         handleSearch(query, false, reason, QByteArray(), more);
     });
-    m_http->setTimeoutMs(kPlayerTimeoutMs);
-    m_http->setVisitorId(m_visitorData);
+    m_browseHttp->setTimeoutMs(kPlayerTimeoutMs);
+    m_browseHttp->setVisitorId(m_visitorData);
 
     const PlayerClient &pc = kPlayerClients[0]; // VISIONOS
     const QJsonObject client = clientContext(pc, m_visitorData, m_hl);
@@ -2103,8 +2838,8 @@ void Innertube::requestSearch(bool more)
             body.insert(QStringLiteral("params"), m_searchParams);
     }
     const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
-    m_http->post(kSearchEndpoint, json, pc.ua, pc.clientId, pc.version,
-                 nullptr, nullptr, nullptr);
+    m_browseHttp->post(kSearchEndpoint, json, pc.ua, pc.clientId, pc.version,
+                       nullptr, nullptr, nullptr);
 }
 
 void Innertube::handleSearch(const QString &query, bool ok,
@@ -2169,16 +2904,16 @@ void Innertube::fetchChannelInfo(const QString &channelId)
 void Innertube::requestChannelInfo()
 {
     const QString channelId = m_chInfoId;
-    m_http->setResult([this, channelId](int status, const QByteArray &body) {
+    m_browseHttp->setResult([this, channelId](int status, const QByteArray &body) {
         NT_DEBUG("E2E innertube channelInfo HTTP status=%d size=%d id=%s\n",
                  status, body.size(), channelId.toUtf8().constData());
         handleChannelInfo(channelId, status == 200, QString(), body);
     });
-    m_http->setError([this, channelId](const QString &reason) {
+    m_browseHttp->setError([this, channelId](const QString &reason) {
         handleChannelInfo(channelId, false, reason, QByteArray());
     });
-    m_http->setTimeoutMs(kPlayerTimeoutMs);
-    m_http->setVisitorId(m_visitorData);
+    m_browseHttp->setTimeoutMs(kPlayerTimeoutMs);
+    m_browseHttp->setVisitorId(m_visitorData);
 
     const PlayerClient &pc = kPlayerClients[0]; // VISIONOS
     const QJsonObject client = clientContext(pc, m_visitorData, m_hl);
@@ -2188,8 +2923,8 @@ void Innertube::requestChannelInfo()
         {QStringLiteral("params"), QString::fromLatin1(kChannelAboutParams)},
     };
     const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
-    m_http->post(kBrowseEndpoint, json, pc.ua, pc.clientId, pc.version,
-                 nullptr, nullptr, nullptr);
+    m_browseHttp->post(kBrowseEndpoint, json, pc.ua, pc.clientId, pc.version,
+                       nullptr, nullptr, nullptr);
 }
 
 void Innertube::handleChannelInfo(const QString &channelId, bool ok,
@@ -2270,17 +3005,17 @@ void Innertube::requestChannelTab(const QString &channelId, const QString &tab,
 {
     const QString key = tabKey(channelId, tab);
     const QString continuation = m_tabStates.value(key).continuation;
-    m_http->setResult([this, channelId, tab, more](int status,
-                                                   const QByteArray &body) {
+    m_browseHttp->setResult([this, channelId, tab, more](int status,
+                                                         const QByteArray &body) {
         NT_DEBUG("E2E innertube channelTab HTTP status=%d size=%d tab=%s\n",
                  status, body.size(), tab.toUtf8().constData());
         handleChannelTab(channelId, tab, status == 200, QString(), body, more);
     });
-    m_http->setError([this, channelId, tab, more](const QString &reason) {
+    m_browseHttp->setError([this, channelId, tab, more](const QString &reason) {
         handleChannelTab(channelId, tab, false, reason, QByteArray(), more);
     });
-    m_http->setTimeoutMs(kPlayerTimeoutMs);
-    m_http->setVisitorId(m_visitorData);
+    m_browseHttp->setTimeoutMs(kPlayerTimeoutMs);
+    m_browseHttp->setVisitorId(m_visitorData);
 
     // WEB client for all three tabs: VISIONOS only exposes "Videos" and its
     // continuation returns empty pages; WEB serves videos/shorts/live with the
@@ -2303,8 +3038,8 @@ void Innertube::requestChannelTab(const QString &channelId, const QString &tab,
         body.insert(QStringLiteral("params"), QString::fromLatin1(params));
     }
     const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
-    m_http->post(kBrowseEndpoint, json, kChromeUA, kWebClientId,
-                 kWebClientVersion, nullptr, nullptr, nullptr);
+    m_browseHttp->post(kBrowseEndpoint, json, kChromeUA, kWebClientId,
+                       kWebClientVersion, nullptr, nullptr, nullptr);
 }
 
 void Innertube::handleChannelTab(const QString &channelId, const QString &tab,
@@ -2374,16 +3109,16 @@ void Innertube::fetchVideoDetail(const QString &videoId)
 void Innertube::requestVideoDetail()
 {
     const QString videoId = m_detailId;
-    m_http->setResult([this, videoId](int status, const QByteArray &body) {
+    m_browseHttp->setResult([this, videoId](int status, const QByteArray &body) {
         NT_DEBUG("E2E innertube videoDetail HTTP status=%d size=%d\n", status,
                  body.size());
         handleVideoDetail(videoId, status == 200, QString(), body);
     });
-    m_http->setError([this, videoId](const QString &reason) {
+    m_browseHttp->setError([this, videoId](const QString &reason) {
         handleVideoDetail(videoId, false, reason, QByteArray());
     });
-    m_http->setTimeoutMs(kPlayerTimeoutMs);
-    m_http->setVisitorId(m_visitorData);
+    m_browseHttp->setTimeoutMs(kPlayerTimeoutMs);
+    m_browseHttp->setVisitorId(m_visitorData);
 
     const PlayerClient &pc = kPlayerClients[0]; // VISIONOS
     const QJsonObject client = clientContext(pc, m_visitorData, m_hl);
@@ -2394,8 +3129,8 @@ void Innertube::requestVideoDetail()
         {QStringLiteral("contentCheckOk"), true},
     };
     const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
-    m_http->post(kNextEndpoint, json, pc.ua, pc.clientId, pc.version,
-                 nullptr, nullptr, nullptr);
+    m_browseHttp->post(kNextEndpoint, json, pc.ua, pc.clientId, pc.version,
+                       nullptr, nullptr, nullptr);
 }
 
 void Innertube::handleVideoDetail(const QString &videoId, bool ok,
@@ -2451,16 +3186,16 @@ void Innertube::fetchPlaylist(const QString &playlistId, int limit)
 void Innertube::requestPlaylist(bool web)
 {
     const QString playlistId = m_plId;
-    m_http->setResult([this, playlistId](int status, const QByteArray &body) {
+    m_browseHttp->setResult([this, playlistId](int status, const QByteArray &body) {
         NT_DEBUG("E2E innertube playlist HTTP status=%d size=%d id=%s\n",
                  status, body.size(), playlistId.toUtf8().constData());
         handlePlaylist(playlistId, status == 200, QString(), body);
     });
-    m_http->setError([this, playlistId](const QString &reason) {
+    m_browseHttp->setError([this, playlistId](const QString &reason) {
         handlePlaylist(playlistId, false, reason, QByteArray());
     });
-    m_http->setTimeoutMs(kPlayerTimeoutMs);
-    m_http->setVisitorId(m_visitorData);
+    m_browseHttp->setTimeoutMs(kPlayerTimeoutMs);
+    m_browseHttp->setVisitorId(m_visitorData);
 
     const QJsonObject body{
         {QStringLiteral("context"),
@@ -2471,13 +3206,13 @@ void Innertube::requestPlaylist(bool web)
     };
     const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
     if (web) {
-        m_http->post(kBrowseEndpoint, json, kChromeUA, kWebClientId,
-                     kWebClientVersion, nullptr, nullptr, nullptr);
+        m_browseHttp->post(kBrowseEndpoint, json, kChromeUA, kWebClientId,
+                           kWebClientVersion, nullptr, nullptr, nullptr);
         return;
     }
     const PlayerClient &pc = kPlayerClients[0]; // VISIONOS
-    m_http->post(kBrowseEndpoint, json, pc.ua, pc.clientId, pc.version,
-                 nullptr, nullptr, nullptr);
+    m_browseHttp->post(kBrowseEndpoint, json, pc.ua, pc.clientId, pc.version,
+                       nullptr, nullptr, nullptr);
 }
 
 void Innertube::handlePlaylist(const QString &playlistId, bool ok,
@@ -3987,8 +4722,76 @@ QVector<VideoInfo> Innertube::parseRelated(const QJsonObject &root) const
     return out20;
 }
 
+void Innertube::abortHedge()
+{
+    if (m_hedgeTimer)
+        m_hedgeTimer->stop();
+    if (m_hedgeHttp)
+        m_hedgeHttp->abort();
+}
+
+void Innertube::launchHedgePlayer()
+{
+    if (!m_hlsInFlight || m_clientIndex != 0 || m_flightVideoId != m_videoId
+        || kPlayerClientCount < 2)
+        return;
+    const QString hedgeId = m_videoId;
+    const PlayerClient &pc = kPlayerClients[1]; // IOS
+    NT_DEBUG("E2E innertube hedge launch client=%s id=%s\n", pc.name,
+             hedgeId.toUtf8().constData());
+    m_hedgeHttp->setResult([this, hedgeId](int status, const QByteArray &body) {
+        if (status != 200 || !m_hlsInFlight || m_flightVideoId != hedgeId)
+            return;
+        QJsonObject root;
+        if (!parseJsonObject(body, &root))
+            return;
+        const QString st = root.value(QStringLiteral("playabilityStatus"))
+                               .toObject()
+                               .value(QStringLiteral("status"))
+                               .toString();
+        const QString gotId = root.value(QStringLiteral("videoDetails"))
+                                  .toObject()
+                                  .value(QStringLiteral("videoId"))
+                                  .toString();
+        const QString hls = root.value(QStringLiteral("streamingData"))
+                                .toObject()
+                                .value(QStringLiteral("hlsManifestUrl"))
+                                .toString();
+        if (st != QLatin1String("OK") || gotId != hedgeId || hls.isEmpty())
+            return;
+        NT_DEBUG("E2E innertube hedge won client=%s id=%s\n",
+                 kPlayerClients[1].name, hedgeId.toUtf8().constData());
+        m_http->abort();
+        m_clientIndex = 1;
+        handlePlayer(true, QString(), body);
+    });
+    m_hedgeHttp->setError([](const QString &) {});
+    m_hedgeHttp->setTimeoutMs(kPlayerTimeoutMs);
+    m_hedgeHttp->setVisitorId(m_visitorData);
+
+    const QJsonObject client = clientContext(pc, m_visitorData, m_hl);
+    const QJsonObject body{
+        {QStringLiteral("context"),
+         QJsonObject{{QStringLiteral("client"), client}}},
+        {QStringLiteral("playbackContext"),
+         QJsonObject{{QStringLiteral("contentPlaybackContext"),
+                      QJsonObject{{QStringLiteral("signatureTimestamp"),
+                                   static_cast<qint64>(
+                                       QDateTime::currentSecsSinceEpoch()
+                                           / 86400
+                                       - 1)}}}}},
+        {QStringLiteral("videoId"), hedgeId},
+        {QStringLiteral("contentCheckOk"), true},
+        {QStringLiteral("racyCheckOk"), true},
+    };
+    const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
+    m_hedgeHttp->post(kPlayerEndpoint, json, pc.ua, pc.clientId, pc.version,
+                      pc.embed ? pc.embedUrl : nullptr);
+}
+
 void Innertube::requestPlayer()
 {
+    abortHedge();
     if (!m_hlsInFlight)
         m_hlsInFlight = true; // ensure single-flight if entered via visitor
     m_http->setResult([this](int status, const QByteArray &body) {
@@ -4026,10 +4829,13 @@ void Innertube::requestPlayer()
     // directly into the headers by state.
     m_http->post(kPlayerEndpoint, json, pc.ua, pc.clientId, pc.version,
                  pc.embed ? pc.embedUrl : nullptr);
+    if (m_clientIndex == 0 && kPlayerClientCount > 1 && m_hedgeTimer)
+        m_hedgeTimer->start();
 }
 
 void Innertube::handlePlayer(bool ok, const QString &error, const QByteArray &body)
 {
+    abortHedge();
     if (!ok) {
         fail(error.isEmpty() ? QStringLiteral("player HTTP err") : error);
         return;
@@ -4164,11 +4970,26 @@ void Innertube::handlePlayer(bool ok, const QString &error, const QByteArray &bo
     // Session cache: stores the signed hlsManifestUrl, its expiration and the
     // adaptiveFormats (with direct url) + duration, to avoid repeating the
     // player POST on resolution changes of the same video.
+    Ipv4Https::prewarmDns(QUrl(hls).host());
+    if (!adaptiveFormats.isEmpty()) {
+        const QString mediaUrl =
+            adaptiveFormats.first().toObject().value(QStringLiteral("url")).toString();
+        if (!mediaUrl.isEmpty())
+            Ipv4Https::prewarmDns(QUrl(mediaUrl).host());
+    }
     const qint64 exp = expireFromUrl(hls);
-    m_hlsCache.insert(m_videoId,
-                      HlsCacheEntry{hls, QByteArray(), heights, exp,
-                                    m_clientIndex, adaptiveFormats,
-                                    durationSeconds, m_lastIsLive});
+    HlsCacheEntry entry;
+    entry.hlsUrl = hls;
+    entry.heights = heights;
+    entry.expiresAt = exp;
+    entry.clientIndex = m_clientIndex;
+    entry.adaptiveFormats = adaptiveFormats;
+    entry.durationSeconds = durationSeconds;
+    entry.isLive = m_lastIsLive;
+    entry.fetchedAtMs = QDateTime::currentMSecsSinceEpoch();
+    entry.consumed = true;
+    m_hlsCache.insert(m_videoId, entry);
+    evictOldCacheEntries();
     saveHlsCacheToDisk();
     m_hlsInFlight = false;
     mMasterInFlight = false;
@@ -4199,12 +5020,16 @@ void Innertube::handleMaster(bool ok, const QString &error,
     // Stores the master body in the videoId cache to avoid re-downloading it on
     // resolution changes.
     auto it = m_hlsCache.find(m_videoId);
-    if (it != m_hlsCache.end())
+    if (it != m_hlsCache.end()) {
         it->masterBody = body;
-    else
-        m_hlsCache.insert(m_videoId,
-                          HlsCacheEntry{QString(), body, QVector<int>(), 0,
-                                        m_clientIndex});
+    } else {
+        HlsCacheEntry entry;
+        entry.masterBody = body;
+        entry.clientIndex = m_clientIndex;
+        entry.fetchedAtMs = QDateTime::currentMSecsSinceEpoch();
+        entry.consumed = true;
+        m_hlsCache.insert(m_videoId, entry);
+    }
     saveHlsCacheToDisk();
     mMasterInFlight = false;
     emit masterReady(m_videoId, body);
@@ -4212,39 +5037,52 @@ void Innertube::handleMaster(bool ok, const QString &error,
 
 void Innertube::fail(const QString &reason)
 {
+    abortHedge();
     const QString id = m_videoId;
     m_hlsInFlight = false;
     mMasterInFlight = false;
+    m_waitingPrefetch = false;
+    m_sidxInFlight = false;
     NT_DEBUG("E2E innertube failed id=%s reason=%s\n", id.toUtf8().constData(),
              reason.toUtf8().constData());
     emit failed(id, reason);
 }
 
-bool Innertube::serveCachedHls(const QString &videoId)
+bool Innertube::serveCachedHls(const QString &videoId, bool allowConsumed)
 {
     if (m_hlsInFlight && m_flightVideoId == videoId)
         return false; // the in-flight request will resolve itself
     if (m_http->isBusy())
         return false; // transport busy (POST of another video): do not emit
                       // signals that would trigger a real GET and abort it
-    const auto it = m_hlsCache.constFind(videoId);
-    if (it == m_hlsCache.constEnd())
+    auto it = m_hlsCache.find(videoId);
+    if (it == m_hlsCache.end())
         return false;
-    if (it->hlsUrl.isEmpty()
-        || (it->expiresAt > 0
-            && QDateTime::currentSecsSinceEpoch() >= it->expiresAt)) {
-        const_cast<Innertube *>(this)->m_hlsCache.erase(it);
+    const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
+    if (it->hlsUrl.isEmpty() || (it->expiresAt > 0 && nowSec >= it->expiresAt)) {
+        m_hlsCache.erase(it);
         return false;
     }
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (!allowConsumed) {
+        if (it->consumed || it->fetchedAtMs <= 0
+            || (nowMs - it->fetchedAtMs) > kPrefetchMaxAgeMs)
+            return false;
+    }
+    it->consumed = true;
     m_lastWinClient = it->clientIndex;
     m_lastIsLive = it->isLive;
     m_videoId = videoId;
+    const QJsonArray formats = it->adaptiveFormats;
+    const int dur = it->durationSeconds;
+    const QString hlsUrl = it->hlsUrl;
+    const QVector<int> heights = it->heights;
     // Emit the cached adaptiveFormats first: Yt can rebuild the edge master
     // without repeating the player POST; if not applicable, hlsReady covers
     // the classic path (fetchMaster).
-    if (!it->adaptiveFormats.isEmpty())
-        emit formatsReady(videoId, it->adaptiveFormats, it->durationSeconds);
-    emit hlsReady(videoId, it->hlsUrl, it->heights);
+    if (!formats.isEmpty())
+        emit formatsReady(videoId, formats, dur);
+    emit hlsReady(videoId, hlsUrl, heights);
     return true;
 }
 
@@ -4369,6 +5207,8 @@ void Innertube::loadHlsCacheFromDisk()
         e.durationSeconds =
             o.value(QStringLiteral("durationSeconds")).toInt();
         e.isLive = o.value(QStringLiteral("isLive")).toBool();
+        e.consumed = true;
+        e.fetchedAtMs = 0;
         m_hlsCache.insert(videoId, e);
     }
 }
@@ -5837,6 +6677,163 @@ bool innertubeBrowseSelfTest()
     }
 
     std::fprintf(stderr, "BROWSE SELFTEST %s\n", ok ? "OK" : "FAIL");
+    return ok;
+}
+
+bool prefetchCacheSelfTest()
+{
+    std::fprintf(stderr, "PREFETCH-CACHE SELFTEST start\n");
+    bool ok = true;
+    const auto check = [&ok](bool cond, const char *what) {
+        std::fprintf(stderr, "PREFETCH-CACHE %s: %s\n", cond ? "OK" : "FAIL",
+                     what);
+        if (!cond)
+            ok = false;
+    };
+
+    Innertube tube;
+    tube.m_hlsCache.clear();
+    tube.m_videoId = QStringLiteral("activeVid01");
+    tube.m_flightVideoId = QStringLiteral("activeVid01");
+    tube.m_hlsInFlight = true;
+
+    const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+
+    // 1) Fresh unused prefetch entry for another video.
+    Innertube::HlsCacheEntry fresh;
+    fresh.hlsUrl = QStringLiteral("https://manifest.googlevideo.com/fresh.m3u8");
+    fresh.masterBody = QByteArrayLiteral("#EXTM3U\n");
+    fresh.heights = {360, 720};
+    fresh.expiresAt = nowSec + 3600;
+    fresh.clientIndex = 0;
+    fresh.fetchedAtMs = nowMs;
+    fresh.consumed = false;
+    tube.m_hlsCache.insert(QStringLiteral("prefVid0001"), fresh);
+
+    // 2) Stale prefetch entry (> 15 min old) must NOT hit playIndex.
+    Innertube::HlsCacheEntry stale = fresh;
+    stale.fetchedAtMs = nowMs - kPrefetchMaxAgeMs - 1000;
+    tube.m_hlsCache.insert(QStringLiteral("staleVid001"), stale);
+
+    // 3) Already consumed entry must NOT hit allowConsumed=false, MUST hit allowConsumed=true.
+    Innertube::HlsCacheEntry used = fresh;
+    used.consumed = true;
+    tube.m_hlsCache.insert(QStringLiteral("usedVid0001"), used);
+
+    // 4) Prefetching while activeVid01 is in flight must not touch active state.
+    tube.m_prefetchVideoId = QStringLiteral("prefVid0001");
+    tube.m_prefetchInFlight = true;
+    check(tube.m_videoId == QLatin1String("activeVid01")
+              && tube.m_flightVideoId == QLatin1String("activeVid01")
+              && tube.m_hlsInFlight,
+          "prefetch state isolated from active player state");
+
+    tube.m_hlsInFlight = false;
+    tube.m_flightVideoId.clear();
+
+    int hlsHits = 0;
+    QString lastHitId;
+    QObject::connect(&tube, &Innertube::hlsReady,
+                     [&](const QString &vid, const QString &,
+                         const QVector<int> &) {
+                         ++hlsHits;
+                         lastHitId = vid;
+                     });
+
+    check(!tube.serveCachedHls(QStringLiteral("staleVid001"), false),
+          "stale prefetch (>15m) rejected for fresh playback");
+    check(!tube.serveCachedHls(QStringLiteral("usedVid0001"), false),
+          "consumed entry rejected for fresh playback (avoids 403 budget)");
+    check(tube.serveCachedHls(QStringLiteral("usedVid0001"), true),
+          "consumed entry reused for quality switch (allowConsumed=true)");
+    check(tube.serveCachedHls(QStringLiteral("prefVid0001"), false),
+          "fresh unused prefetch hits on first playback");
+    check(hlsHits == 2 && lastHitId == QLatin1String("prefVid0001"),
+          "hlsReady emitted for cache hits");
+    check(tube.m_hlsCache.value(QStringLiteral("prefVid0001")).consumed,
+          "fresh prefetch marked consumed after first playback");
+    check(!tube.serveCachedHls(QStringLiteral("prefVid0001"), false),
+          "second playback of same entry rejected without forceRefresh");
+
+    // 5) sidx cache round-trip.
+    QVector<Av1Fragment> frags{{1024, 2.0}, {2048, 2.5}};
+    tube.cacheAv1Sidx(QStringLiteral("prefVid0001"), 399, frags, 700);
+    QVector<Av1Fragment> gotFrags;
+    qint64 gotStart = -1;
+    check(tube.cachedAv1Sidx(QStringLiteral("prefVid0001"), 399, &gotFrags,
+                             &gotStart)
+              && gotFrags.size() == 2 && gotStart == 700,
+          "cachedAv1Sidx stores and returns fragments by itag");
+    check(!tube.cachedAv1Sidx(QStringLiteral("prefVid0001"), 398, &gotFrags,
+                              &gotStart),
+          "cachedAv1Sidx rejects mismatched itag");
+
+    std::fprintf(stderr, "PREFETCH-CACHE SELFTEST %s\n", ok ? "OK" : "FAIL");
+    return ok;
+}
+
+bool httpFramingSelfTest()
+{
+    std::fprintf(stderr, "HTTP-FRAMING SELFTEST start\n");
+    bool ok = true;
+    const auto check = [&ok](bool cond, const char *what) {
+        std::fprintf(stderr, "HTTP-FRAMING %s: %s\n", cond ? "OK" : "FAIL",
+                     what);
+        if (!cond)
+            ok = false;
+    };
+
+    const QByteArray head1 =
+        "HTTP/1.1 200 OK\r\n"
+        "content-length: 42\r\n"
+        "Connection: Keep-Alive\r\n\r\n";
+    check(parseContentLengthHeader(head1) == 42,
+          "case-insensitive Content-Length parsed");
+    check(!headerHasToken(head1, QByteArrayLiteral("connection"),
+                          QByteArrayLiteral("close")),
+          "Connection: Keep-Alive not treated as close");
+
+    const QByteArray head2 =
+        "HTTP/1.1 200 OK\r\n"
+        "Transfer-Encoding: chunked\r\n"
+        "Connection: close\r\n\r\n";
+    check(headerHasToken(head2, QByteArrayLiteral("transfer-encoding"),
+                         QByteArrayLiteral("chunked")),
+          "Transfer-Encoding: chunked detected");
+    check(headerHasToken(head2, QByteArrayLiteral("connection"),
+                         QByteArrayLiteral("close")),
+          "Connection: close detected");
+
+    const QByteArray chunked =
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+        "5;ext=1\r\nhello\r\n"
+        "6\r\n world\r\n"
+        "0\r\n\r\n";
+    const int bodyOff = chunked.indexOf("\r\n\r\n") + 4;
+    QByteArray decoded;
+    check(!tryDechunkComplete(chunked.left(bodyOff + 10), bodyOff, &decoded),
+          "incomplete chunked body returns false");
+    check(!tryDechunkComplete(chunked.left(chunked.size() - 2), bodyOff,
+                              &decoded),
+          "missing final CRLF after 0-chunk returns false");
+    check(tryDechunkComplete(chunked, bodyOff, &decoded)
+              && decoded == QByteArrayLiteral("hello world"),
+          "complete multi-chunk body with extension decoded");
+
+    const QByteArray withTrailer =
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+        "2\r\nok\r\n"
+        "0\r\nX-Trailer: 1\r\n\r\n";
+    const int trOff = withTrailer.indexOf("\r\n\r\n") + 4;
+    check(!tryDechunkComplete(withTrailer.left(withTrailer.size() - 2), trOff,
+                              &decoded),
+          "incomplete trailer returns false");
+    check(tryDechunkComplete(withTrailer, trOff, &decoded)
+              && decoded == QByteArrayLiteral("ok"),
+          "chunked body with trailer decoded");
+
+    std::fprintf(stderr, "HTTP-FRAMING SELFTEST %s\n", ok ? "OK" : "FAIL");
     return ok;
 }
 

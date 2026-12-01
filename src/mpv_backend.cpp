@@ -150,10 +150,13 @@ MpvBackend::MpvBackend(QObject *parent)
     // "mostly ignored" (mpv manual), so there is no need to fix a readahead
     // in seconds.
     mpv_set_option_string(m_mpv, "demuxer-max-bytes", "96MiB");
-    // Startup cushioning: without this, with YouTube's throttle the first ten
-    // seconds play "dry" and mpv micro-pauses at ~6 and ~10 s until the
-    // parallel download (http_multiple) stabilizes.
-    mpv_set_option_string(m_mpv, "cache-initial", "3MiB");
+    // Startup cushioning: keep initial wait small so playback starts fast
+    // while the 96 MiB readahead absorbs YouTube's throttle.
+    mpv_set_option_string(m_mpv, "cache-initial", "1MiB");
+    mpv_set_option_string(m_mpv, "cache-pause-initial", "no");
+    mpv_set_option_string(m_mpv, "cache-pause-wait", "0.5");
+    mpv_set_option_string(m_mpv, "demuxer-lavf-o", "http_persistent=1");
+    mpv_set_option_string(m_mpv, "stream-lavf-o", "http_persistent=1");
     // SOFTWARE decoder threads (vd=lavc -> h264/vp9/av1 parallelize via
     // frame-threading). Ideal = core count capped at 4: going higher on
     // 2-core CPUs is thread oversubscription. With hwdec active it does not

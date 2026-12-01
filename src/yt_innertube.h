@@ -9,6 +9,7 @@
 #include "models.h"
 
 class Ipv4Https;
+class QTimer;
 
 // A row of the search box suggestions dropdown.
 // query: the query that would run when clicked. detail: supporting text of
@@ -71,8 +72,23 @@ public slots:
     // forceRefresh=true ignores and discards the video's session cache and repeats
     // the POST /player: the signed videoplayback URLs carry a per-request
     // budget and a second playback with the same URL gives 403.
+    // allowConsumed=true reuses an already-played entry (for quality switches
+    // on the active video); false only hits fresh unused prefetches.
     void fetchHls(const QString &videoId, int preferredClient = -1,
-                  bool forceRefresh = false);
+                  bool forceRefresh = false, bool allowConsumed = false);
+    // Background prefetch on an isolated transport lane: populates m_hlsCache
+    // (consumed=false) without touching m_videoId/m_flightVideoId or emitting
+    // player signals.
+    void prefetchPlayer(const QString &videoId, int maxHeight, bool preferAv1);
+    // Async sidx range fetch for AV1 synthetic HLS (replaces blocking loop).
+    void fetchAv1Sidx(const QString &videoId, int itag, const QString &url,
+                      qint64 start, qint64 end);
+    bool cachedAv1Sidx(const QString &videoId, int itag,
+                       QVector<Av1Fragment> *fragsOut, qint64 *startOut) const;
+    void cacheAv1Sidx(const QString &videoId, int itag,
+                      const QVector<Av1Fragment> &frags, qint64 start);
+    static QVector<Av1Fragment> parseAv1Sidx(const QByteArray &indexBox,
+                                             qint64 *firstOffsetOut);
     // The adaptiveFormats of the /player, for the DOWNLOADER.
     //
     // It is a separate path because the downloader must not depend on the
@@ -190,6 +206,9 @@ signals:
     void formatsFailed(const QString &videoId);
     void formatsReady(const QString &videoId, const QJsonArray &adaptiveFormats,
                       int durationSeconds);
+    void av1SidxReady(const QString &videoId, int itag,
+                      const QVector<Av1Fragment> &fragments,
+                      qint64 fragmentsStart);
     void failed(const QString &videoId, const QString &reason);
     // Related videos of the requested video via /next. Empty list if it could
     // not be extracted or the response does not bring them.
@@ -345,9 +364,15 @@ private:
     // single-request generator/waiter. If there is no valid cache or there is a
     // request in flight for that videoId, it does nothing and the in-flight
     // request ends up re-emitting hlsReady/masterReady to everyone waiting.
-    bool serveCachedHls(const QString &videoId);
+    bool serveCachedHls(const QString &videoId, bool allowConsumed = false);
     bool serveCachedMaster(const QString &videoId);
     qint64 expireFromUrl(const QString &url) const;
+    void abortHedge();
+    void launchHedgePlayer();
+    void handlePrefetchPlayer(const QString &videoId, int maxHeight,
+                              bool preferAv1, bool ok, const QByteArray &body);
+    void evictOldCacheEntries();
+    friend bool prefetchCacheSelfTest();
 
     // Translated detail of the current video: normal POST /next and emits
     // currentDetailReady with the videoMetadataRenderer (title and description
@@ -366,6 +391,10 @@ private:
     void loadHlsCacheFromDisk();
 
     Ipv4Https *m_http = nullptr;
+    Ipv4Https *m_browseHttp = nullptr;
+    Ipv4Https *m_prefetchHttp = nullptr;
+    Ipv4Https *m_hedgeHttp = nullptr;
+    QTimer *m_hedgeTimer = nullptr;
     QString m_videoId;
     QString m_visitorData;
     // "hl" language of the requests (translation of titles/descriptions by the
@@ -408,6 +437,11 @@ private:
         QJsonArray adaptiveFormats;
         int durationSeconds = 0;
         bool isLive = false;
+        qint64 fetchedAtMs = 0;
+        bool consumed = false;
+        int av1Itag = 0;
+        QVector<Av1Fragment> av1Fragments;
+        qint64 av1FragmentsStart = -1;
     };
     QHash<QString, HlsCacheEntry> m_hlsCache;
     // Single-flight per phase: if there is already an HLS or master request in flight
@@ -417,8 +451,20 @@ private:
     QString m_flightVideoId;
     bool m_hlsInFlight = false;
     bool mMasterInFlight = false;
+    bool m_waitingPrefetch = false;
     qint64 m_hlsStartMs = 0;
     qint64 m_masterStartMs = 0;
+
+    // Isolated background prefetch state (never touches m_videoId/m_flightVideoId).
+    bool m_prefetchInFlight = false;
+    QString m_prefetchVideoId;
+    int m_prefetchMaxHeight = 1080;
+    bool m_prefetchPreferAv1 = false;
+
+    // Async sidx fetch state for active player resolution.
+    bool m_sidxInFlight = false;
+    QString m_sidxVideoId;
+    int m_sidxItag = 0;
 
     // Related videos request (/next). Independent of the player flow; uses
     // the same visitorData. m_nextPending is set when visitorData must be
@@ -585,3 +631,11 @@ bool suggestParseSelfTest();
 // the app showed videos from 2/4 weeks ago as "hoy" (Home, channel, search,
 // queue, playlist and Player). No network or GPU: runs in CI.
 bool relativeDateSelfTest();
+
+// OFFLINE selftest of prefetch cache semantics (consumed vs unused TTL,
+// quality-switch reuse, and isolation from active player state).
+bool prefetchCacheSelfTest();
+
+// OFFLINE selftest of HTTP/1.1 chunked framing and header parsing used by
+// keep-alive Ipv4Https transport.
+bool httpFramingSelfTest();

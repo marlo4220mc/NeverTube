@@ -440,18 +440,22 @@ void PlayerWidget::onVideoHeight(qint64 height)
     // seconds (closing of YouTube's fast-start after the http_multiple ramp).
     if (m_initialBufferSecs > 0.0 && m_videoH >= 1000
         && !(m_bufferTimer && m_bufferTimer->isActive())) {
-        if (!m_bufferTimer) {
-            m_bufferTimer = new QTimer(this);
-            m_bufferTimer->setInterval(250);
-            connect(m_bufferTimer, &QTimer::timeout, this,
-                    &PlayerWidget::checkInitialBuffer);
+        const double target = m_initialBufferSecs
+                              * qMax(1.0, double(m_videoH) / 1080.0);
+        if (m_backend->cacheDuration() < target && !m_backend->cacheIdle()) {
+            if (!m_bufferTimer) {
+                m_bufferTimer = new QTimer(this);
+                m_bufferTimer->setInterval(50);
+                connect(m_bufferTimer, &QTimer::timeout, this,
+                        &PlayerWidget::checkInitialBuffer);
+            }
+            m_bufferStart.start();
+            setPaused(true);
+            m_bufferTimer->start();
+            NT_DEBUG("E2E buffer wait start secs=%.1f h=%lld\n",
+                     m_initialBufferSecs,
+                     static_cast<long long>(m_videoH));
         }
-        m_bufferStart.start();
-        setPaused(true);
-        m_bufferTimer->start();
-        NT_DEBUG("E2E buffer wait start secs=%.1f h=%lld\n",
-                 m_initialBufferSecs,
-                 static_cast<long long>(m_videoH));
     }
 }
 
@@ -468,6 +472,8 @@ void PlayerWidget::onCacheTime(double seconds)
 {
     if (seconds > 0.2)
         m_cacheOk = true; // there is data: the video track does load
+    if (m_bufferTimer && m_bufferTimer->isActive())
+        checkInitialBuffer();
     emit cacheTimeUpdated(seconds);
 }
 

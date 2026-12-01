@@ -1028,6 +1028,18 @@ int main(int argc, char *argv[])
         return ok ? 0 : 1;
     }
 
+    if (args.contains(QLatin1String("--selftest-prefetch"))) {
+        const bool ok = prefetchCacheSelfTest();
+        std::fprintf(stderr, "SELFTEST prefetch -> %s\n", ok ? "OK" : "FAIL");
+        return ok ? 0 : 1;
+    }
+
+    if (args.contains(QLatin1String("--selftest-http-framing"))) {
+        const bool ok = httpFramingSelfTest();
+        std::fprintf(stderr, "SELFTEST http-framing -> %s\n", ok ? "OK" : "FAIL");
+        return ok ? 0 : 1;
+    }
+
     if (args.contains(QLatin1String("--selftest-dates"))) {
         // Relative-date parser (relativeToIso): pure function, no network or
         // GPU. It pins the regression of "hace N semanas" -> seconds -> "hoy".

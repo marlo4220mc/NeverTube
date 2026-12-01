@@ -61,6 +61,13 @@ struct FormatInfo
     int height = 0;
 };
 
+// A fragment (subsegment) of an fMP4 stream parsed from its sidx box.
+struct Av1Fragment
+{
+    qint64 size = 0;
+    double duration = 0.0; // seconds
+};
+
 struct StreamInfo
 {
     QString url;

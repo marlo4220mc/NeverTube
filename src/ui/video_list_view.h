@@ -7,6 +7,7 @@
 #include "../models.h"
 
 class QStandardItemModel;
+class QTimer;
 class ThumbnailCache;
 
 class VideoListView : public QListView
@@ -114,6 +115,7 @@ public:
 
 signals:
     void videoActivated(int index, const VideoInfo &video);
+    void videoHovered(const VideoInfo &video);
     // Click on the "X" button of a row (only if setRowRemoveVisible(true)).
     void removeRequested(int index, const VideoInfo &video);
     // Click on the "⋯" options button of a row
@@ -124,6 +126,8 @@ signals:
                        const QPoint &globalPos);
 
 protected:
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void leaveEvent(QEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
 
@@ -158,4 +162,6 @@ private:
     // the rows measure one thing and the section reserves another.
     QSize m_gridCell;
     QHash<QString, double> m_progress;
+    QTimer *m_hoverTimer = nullptr;
+    int m_hoverRow = -1;
 };

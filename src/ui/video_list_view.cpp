@@ -5,6 +5,7 @@
 #include <QPainterPath>
 #include <QStandardItemModel>
 #include <QStyledItemDelegate>
+#include <QTimer>
 
 #include "../i18n.h"
 #include "../models.h"
@@ -643,6 +644,14 @@ VideoListView::VideoListView(ThumbnailCache *thumbs, QWidget *parent)
 
     connect(m_thumbs, &ThumbnailCache::ready, this,
             &VideoListView::onThumbReady);
+
+    m_hoverTimer = new QTimer(this);
+    m_hoverTimer->setSingleShot(true);
+    m_hoverTimer->setInterval(250);
+    connect(m_hoverTimer, &QTimer::timeout, this, [this]() {
+        if (m_hoverRow >= 0 && m_hoverRow < m_videos.size())
+            emit videoHovered(m_videos.at(m_hoverRow));
+    });
 }
 
 void VideoListView::setGridFillWidth(int minCellWidth)
@@ -757,6 +766,9 @@ QSize VideoListView::gridItemSize() const
 
 void VideoListView::showVideos(const QVector<VideoInfo> &videos, Mode mode)
 {
+    if (m_hoverTimer)
+        m_hoverTimer->stop();
+    m_hoverRow = -1;
     m_model->clear();
     m_videos = videos;
     m_progress.clear();
@@ -795,6 +807,9 @@ void VideoListView::showVideos(const QVector<VideoInfo> &videos, Mode mode)
 
 void VideoListView::clearVideos()
 {
+    if (m_hoverTimer)
+        m_hoverTimer->stop();
+    m_hoverRow = -1;
     m_model->clear();
     m_videos.clear();
     m_progress.clear();
@@ -901,6 +916,33 @@ void VideoListView::onThumbReady(const QString &key)
 {
     if (key.startsWith(QLatin1String("v_")))
         viewport()->update();
+}
+
+void VideoListView::mouseMoveEvent(QMouseEvent *event)
+{
+    const QModelIndex idx = indexAt(event->pos());
+    const int row = (idx.isValid() && idx.row() >= 0
+                     && idx.row() < m_videos.size())
+                        ? idx.row()
+                        : -1;
+    if (row != m_hoverRow) {
+        m_hoverRow = row;
+        if (m_hoverTimer) {
+            if (row >= 0)
+                m_hoverTimer->start();
+            else
+                m_hoverTimer->stop();
+        }
+    }
+    QListView::mouseMoveEvent(event);
+}
+
+void VideoListView::leaveEvent(QEvent *event)
+{
+    m_hoverRow = -1;
+    if (m_hoverTimer)
+        m_hoverTimer->stop();
+    QListView::leaveEvent(event);
 }
 
 void VideoListView::mouseReleaseEvent(QMouseEvent *event)

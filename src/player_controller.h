@@ -81,6 +81,7 @@ public:
     void setVolumeMax(double maxPercent);
     int volumeMax() const { return m_volumeMax; }
     void seek(double seconds);
+    void switchQuality();
     void reloadCurrent();
     void stop();
 
@@ -185,7 +186,8 @@ private slots:
     void onStreamInterrupted();
 
 private:
-    void startResolve(bool forceRefresh);
+    void startResolve(bool forceRefresh, bool allowConsumed = false);
+    void scheduleNextPrefetch();
     void setPhase(const QString &phase);
     void ensurePlayerConnections();
     void onStreamResolved(const StreamInfo &stream);
@@ -245,6 +247,10 @@ private:
     bool m_isLocalFile = false;
     qlonglong m_pendingStartMs = 0;
     QTimer *m_flushTimer = nullptr;
+    QTimer *m_prefetchTimer = nullptr;
+    QString m_lastPrefetchedNextId;
+    QElapsedTimer m_resolveTimer;
+    bool m_firstFrameLogged = false;
     // Stall recovery: avoids loops (few, spaced attempts) and resets when
     // playback stays stable for a while.
     int m_recoverAttempts = 0;
@@ -258,6 +264,7 @@ private:
     QMetaObject::Connection m_resolveErrConn;
     QMetaObject::Connection m_stateConn;
     QMetaObject::Connection m_posConn;
+    QMetaObject::Connection m_videoSizeConn;
     QMetaObject::Connection m_durConn;
     QMetaObject::Connection m_errConn;
     QMetaObject::Connection m_cacheConn;

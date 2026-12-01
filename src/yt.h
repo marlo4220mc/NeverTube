@@ -54,8 +54,12 @@ public:
     void getDetail(const QString &videoId);
     // forceRefresh=true re-resolves with the POST /player even if there is a
     // session cache for the video (fresh signed URLs; see Innertube::fetchHls).
+    // allowConsumed=true reuses an already-played entry (quality switches).
     void resolveStream(const QString &videoId, int maxHeight,
-                       bool forceRefresh = false);
+                       bool forceRefresh = false, bool allowConsumed = false);
+    // Background prefetch of stream metadata (and master/sidx) on an isolated
+    // transport lane.
+    void prefetchStream(const QString &videoId, int maxHeight);
 
     // Asks for the ADAPTIVE FORMATS of a video (the ones with a direct URL,
     // the initRange and the indexRange of each one) and emits them as
@@ -95,11 +99,7 @@ public:
 
     // A fragment (subsegment) of the fMP4 according to the sidx box of the
     // indexRange.
-    struct Av1Fragment
-    {
-        qint64 size = 0;
-        double duration = 0.0; // seconds
-    };
+    using Av1Fragment = ::Av1Fragment;
 
     // Text of the synthetic HLS media playlist for an AV1 adaptiveFormat
     // (no network or files): #EXT-X-MAP + #EXT-X-BYTERANGE segments with the
@@ -195,7 +195,8 @@ signals:
 
 private:
     void resolveViaInnertube(const QString &videoId, int maxHeight,
-                             int preferredClient, bool forceRefresh = false);
+                             int preferredClient, bool forceRefresh = false,
+                             bool allowConsumed = false);
     QString buildFilteredMaster(const QString &videoId,
                                 const QByteArray &masterBody, int maxHeight);
     // Local synthetic HLS to play AV1 through the HLS path (YouTube does not
@@ -206,7 +207,9 @@ private:
     // AV1 <= maxHeight with initRange/url; writes heightOut with the height.
     QString buildAv1Hls(const QString &videoId,
                         const QJsonArray &adaptiveFormats, int maxHeight,
-                        int *heightOut);
+                        int *heightOut,
+                        const QVector<Av1Fragment> &fragments = {},
+                        qint64 fragmentsStart = -1);
     // Builds the "edge" mode from the /player adaptiveFormats: picks a single
     // video (height <= maxHeight, h264 preferred) and a single audio (preferred
     // language), and returns the video's direct URL (mp4/fMP4). Writes

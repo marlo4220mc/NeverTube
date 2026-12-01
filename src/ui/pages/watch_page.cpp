@@ -2031,7 +2031,7 @@ void WatchPage::onQualityChanged(int index)
         m_settings->set(QStringLiteral("quality"), QString::number(height));
     }
     if (m_player->isActive())
-        m_player->reloadCurrent();
+        m_player->switchQuality();
 }
 
 // Real video heights (Innertube adaptiveFormats) for the video being

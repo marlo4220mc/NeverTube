@@ -1005,6 +1005,26 @@ MainWindow::MainWindow(QWidget *parent)
                 m_pages->setCurrentWidget(m_channel);
             });
 
+    auto hoverCooldown = QSharedPointer<QHash<QString, qint64>>::create();
+    for (VideoListView *view : findChildren<VideoListView *>()) {
+        connect(view, &VideoListView::videoHovered, this,
+                [this, hoverCooldown](const VideoInfo &v) {
+                    if (m_hwProbing || v.isPlaylistEntry()
+                        || v.id.size() != 11)
+                        return;
+                    if (m_player.isActive() && m_player.current().id == v.id)
+                        return;
+                    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+                    const qint64 prev = hoverCooldown->value(v.id, 0);
+                    if (prev > 0 && now - prev < 60000)
+                        return;
+                    if (hoverCooldown->size() > 64)
+                        hoverCooldown->clear();
+                    hoverCooldown->insert(v.id, now);
+                    m_yt->prefetchStream(v.id, m_player.maxHeight());
+                });
+    }
+
     root->addWidget(m_pages, 1);
     setupMiniBar();
     root->addWidget(m_miniBar);
@@ -2396,10 +2416,10 @@ void MainWindow::applyCodecProfile(const QString &profile, bool persist)
     m_noHw = profile == QLatin1String("soft-all");
     if (profile == QLatin1String("av1-hw")) {
         m_yt->setCodecProfile(Yt::CodecProfile::Modern);
-        m_playerWidget->setInitialBufferSecs(1.0);
+        m_playerWidget->setInitialBufferSecs(0.5);
     } else if (profile == QLatin1String("vp9-hw")) {
         m_yt->setCodecProfile(Yt::CodecProfile::Vp9);
-        m_playerWidget->setInitialBufferSecs(1.0);
+        m_playerWidget->setInitialBufferSecs(0.5);
     } else if (profile == QLatin1String("soft-all")) {
         // No HW: h264 (universal) -> Legacy profile, aggressive wait and 1080p
         // cap (1440p+ kills a pure CPU).
@@ -2411,7 +2431,7 @@ void MainWindow::applyCodecProfile(const QString &profile, bool persist)
         // h264-hw (and unknown profiles): h264 by hardware, margin under the
         // throttle -> short wait.
         m_yt->setCodecProfile(Yt::CodecProfile::Legacy);
-        m_playerWidget->setInitialBufferSecs(1.5);
+        m_playerWidget->setInitialBufferSecs(1.0);
     }
     NT_DEBUG("E2E codec_profile apply=%s persist=%d noHw=%d\n",
              profile.toUtf8().constData(), persist ? 1 : 0, m_noHw ? 1 : 0);

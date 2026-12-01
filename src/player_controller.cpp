@@ -63,6 +63,25 @@ PlayerController::PlayerController(Yt *yt, PlayerWidget *player,
             emit recoveryHealthy();
         }
     });
+    m_prefetchTimer = new QTimer(this);
+    m_prefetchTimer->setSingleShot(true);
+    m_prefetchTimer->setInterval(3500);
+    connect(m_prefetchTimer, &QTimer::timeout, this, [this] {
+        if (m_isLocalFile || m_index < 0 || m_phase != QLatin1String("playing"))
+            return;
+        int nextIdx = nextPlayableIndex(m_index + 1);
+        if (nextIdx < 0 && m_repeat)
+            nextIdx = nextPlayableIndex(0);
+        if (nextIdx < 0 || nextIdx == m_index)
+            return;
+        const QString nextId = m_queue.at(nextIdx).id;
+        if (nextId.size() != 11 || nextId == m_lastPrefetchedNextId)
+            return;
+        m_lastPrefetchedNextId = nextId;
+        NT_DEBUG("E2E queue prefetch nextIdx=%d id=%s\n", nextIdx,
+                 nextId.toUtf8().constData());
+        m_yt->prefetchStream(nextId, m_maxHeight);
+    });
     if (QCoreApplication *app = QCoreApplication::instance())
         connect(app, &QCoreApplication::aboutToQuit, this,
                 [this] { savePosition(); });
@@ -79,6 +98,7 @@ void PlayerController::ensurePlayerConnections()
     disconnect(m_cacheConn);
     disconnect(m_stallConn);
     disconnect(m_interruptConn);
+    disconnect(m_videoSizeConn);
     m_stallConn = connect(m_player, &PlayerWidget::streamStalled, this,
                           &PlayerController::onStreamStalled);
     m_interruptConn = connect(m_player, &PlayerWidget::streamInterrupted, this,
@@ -93,6 +113,23 @@ void PlayerController::ensurePlayerConnections()
                         &PlayerController::onPlayerError);
     m_cacheConn = connect(m_player, &PlayerWidget::cacheTimeUpdated, this,
                           &PlayerController::cacheTimeChanged);
+    m_videoSizeConn = connect(m_player, &PlayerWidget::videoSizeChanged, this,
+                              [this](int w, int h) {
+                                  if (!m_firstFrameLogged
+                                      && m_resolveTimer.isValid()
+                                      && m_index >= 0
+                                      && m_index < m_queue.size()) {
+                                      m_firstFrameLogged = true;
+                                      NT_DEBUG("E2E timing firstFrame=%lldms "
+                                               "id=%s %dx%d\n",
+                                               static_cast<long long>(
+                                                   m_resolveTimer.elapsed()),
+                                               m_queue.at(m_index)
+                                                   .id.toUtf8()
+                                                   .constData(),
+                                               w, h);
+                                  }
+                              });
 }
 
 void PlayerController::setPlayer(PlayerWidget *player)
@@ -142,8 +179,10 @@ void PlayerController::appendVideos(const QVector<VideoInfo> &videos)
             added = true;
         }
     }
-    if (added)
+    if (added) {
         emit queueChanged();
+        scheduleNextPrefetch();
+    }
 }
 
 bool PlayerController::removeFromQueue(int index)
@@ -224,6 +263,10 @@ void PlayerController::playIndex(int index)
     }
     savePosition();
     m_index = index;
+    m_isLocalFile = false;
+    m_lastPrefetchedNextId.clear();
+    m_firstFrameLogged = false;
+    m_resolveTimer.start();
     m_reportedDuration = -1.0;
     m_seekBack = 0.0;
     m_errorMessage.clear();
@@ -253,10 +296,10 @@ void PlayerController::playIndex(int index)
         setPhase(QStringLiteral("error"));
         return;
     }
-    startResolve(/*forceRefresh*/ true);
+    startResolve(/*forceRefresh*/ false, /*allowConsumed*/ false);
 }
 
-void PlayerController::startResolve(bool forceRefresh)
+void PlayerController::startResolve(bool forceRefresh, bool allowConsumed)
 {
     disconnect(m_resolveConn);
     disconnect(m_resolveErrConn);
@@ -271,7 +314,8 @@ void PlayerController::startResolve(bool forceRefresh)
                                    if (gen == m_resolveGen)
                                        resolveFailed(message);
                                });
-    m_yt->resolveStream(m_queue[m_index].id, m_maxHeight, forceRefresh);
+    m_yt->resolveStream(m_queue[m_index].id, m_maxHeight, forceRefresh,
+                        allowConsumed);
 }
 
 void PlayerController::onStreamResolved(const StreamInfo &stream)
@@ -282,6 +326,12 @@ void PlayerController::onStreamResolved(const StreamInfo &stream)
         setPhase(QStringLiteral("error"));
         m_errorMessage = nt::tr("error.noStreamUrl");
         return;
+    }
+    if (m_resolveTimer.isValid()) {
+        NT_DEBUG("E2E timing resolve=%lldms id=%s label=%s\n",
+                 static_cast<long long>(m_resolveTimer.elapsed()),
+                 m_queue.at(m_index).id.toUtf8().constData(),
+                 stream.label.toUtf8().constData());
     }
     // The AV1 synthetic (built from a finite fMP4) is never a live
     // stream; the other streams can be.
@@ -378,6 +428,23 @@ void PlayerController::onPlayerError(const QString &message)
     setPhase(QStringLiteral("error"));
 }
 
+void PlayerController::scheduleNextPrefetch()
+{
+    if (!m_prefetchTimer || m_isLocalFile || m_index < 0
+        || m_phase != QLatin1String("playing"))
+        return;
+    int nextIdx = nextPlayableIndex(m_index + 1);
+    if (nextIdx < 0 && m_repeat)
+        nextIdx = nextPlayableIndex(0);
+    if (nextIdx < 0 || nextIdx == m_index)
+        return;
+    const QString nextId = m_queue.at(nextIdx).id;
+    if (nextId.size() != 11 || nextId == m_lastPrefetchedNextId)
+        return;
+    if (!m_prefetchTimer->isActive())
+        m_prefetchTimer->start();
+}
+
 void PlayerController::setPhase(const QString &phase)
 {
     if (m_phase == phase)
@@ -388,6 +455,12 @@ void PlayerController::setPhase(const QString &phase)
             m_flushTimer->start();
         else
             m_flushTimer->stop();
+    }
+    if (m_prefetchTimer) {
+        if (phase == QLatin1String("playing"))
+            scheduleNextPrefetch();
+        else
+            m_prefetchTimer->stop();
     }
     NT_DEBUG("E2E phase=%s\n", phase.toUtf8().constData());
     emit phaseChanged(m_phase);
@@ -637,6 +710,22 @@ void PlayerController::seek(double seconds)
     m_player->seek(seconds);
 }
 
+void PlayerController::switchQuality()
+{
+    if (m_index < 0 || m_isLocalFile)
+        return;
+    const double target = m_position;
+    savePosition();
+    m_seekBack = target;
+    m_firstFrameLogged = false;
+    m_resolveTimer.start();
+    NT_DEBUG("E2E switchQuality target=%.1f seekBack=%.1f\n", target,
+             m_seekBack);
+    m_player->stop();
+    setPhase(QStringLiteral("loading"));
+    startResolve(/*forceRefresh*/ false, /*allowConsumed*/ true);
+}
+
 void PlayerController::reloadCurrent()
 {
     if (m_index < 0)
@@ -644,10 +733,12 @@ void PlayerController::reloadCurrent()
     const double target = m_position;
     savePosition();
     m_seekBack = target;
+    m_firstFrameLogged = false;
+    m_resolveTimer.start();
     NT_DEBUG("E2E reloadCurrent target=%.1f seekBack=%.1f\n", target, m_seekBack);
     m_player->stop();
     setPhase(QStringLiteral("loading"));
-    startResolve(/*forceRefresh*/ true);
+    startResolve(/*forceRefresh*/ true, /*allowConsumed*/ false);
 }
 
 void PlayerController::onStreamStalled()
@@ -743,6 +834,9 @@ void PlayerController::onStreamInterrupted()
 void PlayerController::stop()
 {
     savePosition();
+    if (m_prefetchTimer)
+        m_prefetchTimer->stop();
+    m_lastPrefetchedNextId.clear();
     m_player->stop();
     m_index = -1;
     m_queue.clear();
