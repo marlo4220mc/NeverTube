@@ -220,7 +220,8 @@ flatpak-builder --run "$BUILD" "$MANIFEST" sh -c '
            --selftest-mpris \
            --selftest-settings-page \
            --selftest-prefetch --selftest-http-framing \
-           --selftest-ump --selftest-sabr-proto --selftest-sabr-cache; do
+           --selftest-ump --selftest-sabr-proto --selftest-sabr-cache \
+           --selftest-functional-offline; do
     echo "SELFTEST $t"
     /app/bin/nevertube "$t"
   done

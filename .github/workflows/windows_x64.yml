@@ -371,7 +371,8 @@ jobs:
                            '--selftest-settings-page',
                            '--selftest-prefetch', '--selftest-http-framing',
                            '--selftest-ump', '--selftest-sabr-proto',
-                           '--selftest-sabr-cache')) {
+                           '--selftest-sabr-cache',
+                           '--selftest-functional-offline')) {
             $rc = Invoke-Selftest $t
             if ($rc -ne 0) {
               Remove-Item dist\platforms\qoffscreen.dll -Force -ErrorAction SilentlyContinue

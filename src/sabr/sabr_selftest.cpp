@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QMouseEvent>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -17,6 +18,8 @@
 #include "../db/repositories.h"
 #include "../player_controller.h"
 #include "../playerwidget.h"
+#include "../ui/thumbnail_cache.h"
+#include "../ui/video_list_view.h"
 #include "../yt.h"
 #include "proto_wire.h"
 #include "sabr_cache.h"
@@ -506,6 +509,221 @@ bool playbackBenchSelfTest()
     }
     const bool ok2 = runVideo(QStringLiteral("jNQXAC9IVRw"), "prefetched");
     return ok1 && okSwitch && ok2;
+}
+
+bool functionalOfflineSelfTest()
+{
+    std::fprintf(stderr, "FUNCTIONAL-OFFLINE SELFTEST start\n");
+    bool ok = true;
+    const auto check = [&ok](bool cond, const char *what) {
+        std::fprintf(stderr, "FUNC-OFFLINE %s: %s\n", cond ? "OK" : "FAIL",
+                     what);
+        if (!cond)
+            ok = false;
+    };
+
+    ThumbnailCache thumbs(QStringLiteral("func_test"), 1024 * 1024);
+    VideoListView view(&thumbs);
+    view.resize(420, 320);
+    QVector<VideoInfo> vids;
+    for (int i = 0; i < 3; ++i) {
+        VideoInfo v;
+        v.id = QStringLiteral("vid0000000%1").arg(i);
+        v.title = QStringLiteral("Video %1").arg(i);
+        vids.append(v);
+    }
+    view.showVideos(vids, VideoListView::ListMode);
+    view.show();
+    QCoreApplication::processEvents();
+
+    QStringList hovered;
+    QObject::connect(&view, &VideoListView::videoHovered,
+                     [&hovered](const VideoInfo &v) { hovered.append(v.id); });
+
+    const QPoint row1Pos =
+        view.visualRect(view.model()->index(1, 0)).center();
+    QMouseEvent move1(QEvent::MouseMove, row1Pos, Qt::NoButton, Qt::NoButton,
+                      Qt::NoModifier);
+    QCoreApplication::sendEvent(view.viewport(), &move1);
+
+    auto waitMs = [](int ms) {
+        QEventLoop l;
+        QTimer::singleShot(ms, &l, &QEventLoop::quit);
+        l.exec();
+    };
+
+    waitMs(100);
+    check(hovered.isEmpty(), "hover does not fire before 250 ms debounce");
+    waitMs(250);
+    check(hovered.size() == 1 && hovered.first() == QLatin1String("vid00000001"),
+          "hover fires once after 250 ms with hovered row");
+
+    const QPoint row2Pos =
+        view.visualRect(view.model()->index(2, 0)).center();
+    QMouseEvent move2(QEvent::MouseMove, row2Pos, Qt::NoButton, Qt::NoButton,
+                      Qt::NoModifier);
+    QCoreApplication::sendEvent(view.viewport(), &move2);
+    waitMs(50);
+    QEvent leaveEv(QEvent::Leave);
+    QCoreApplication::sendEvent(&view, &leaveEv);
+    waitMs(300);
+    check(hovered.size() == 1, "leaveEvent cancels pending hover prefetch");
+
+    std::fprintf(stderr, "FUNCTIONAL-OFFLINE SELFTEST %s\n",
+                 ok ? "OK" : "FAIL");
+    return ok;
+}
+
+bool functionalLiveSelfTest()
+{
+    std::fprintf(stderr, "FUNCTIONAL-LIVE SELFTEST start\n");
+    bool ok = true;
+    const auto check = [&ok](bool cond, const char *what) {
+        std::fprintf(stderr, "FUNC-LIVE %s: %s\n", cond ? "OK" : "FAIL", what);
+        if (!cond)
+            ok = false;
+    };
+
+    QWidget host;
+    host.resize(640, 420);
+    auto *player = new PlayerWidget(&host);
+    player->setGeometry(0, 0, 640, 360);
+    auto *miniHost = new QWidget(&host);
+    miniHost->setGeometry(0, 360, 112, 63);
+    host.show();
+
+    Yt yt;
+    yt.setCodecProfile(Yt::CodecProfile::Modern);
+    PlayerController ctrl(&yt, player, nullptr);
+    ctrl.setMaxHeight(360);
+
+    VideoInfo v1;
+    v1.id = QStringLiteral("dQw4w9WgXcQ");
+    VideoInfo v2;
+    v2.id = QStringLiteral("jNQXAC9IVRw");
+
+    // 1) Start 2-video queue and wait for first frame.
+    bool gotFirstFrame = false;
+    {
+        QEventLoop loop;
+        QTimer timeout;
+        timeout.setSingleShot(true);
+        QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+        auto c = QObject::connect(player, &PlayerWidget::videoSizeChanged,
+                                  [&](int w, int h) {
+                                      if (w > 0 && h > 0) {
+                                          gotFirstFrame = true;
+                                          loop.quit();
+                                      }
+                                  });
+        ctrl.playQueue(QVector<VideoInfo>{v1, v2}, 0, 0);
+        timeout.start(20000);
+        loop.exec();
+        QObject::disconnect(c);
+    }
+    check(gotFirstFrame, "initial SABR playback decoded first frame");
+
+    // 2) Concurrent downloader adaptiveFormats request while SABR plays.
+    bool gotFormats = false;
+    {
+        QEventLoop loop;
+        QTimer timeout;
+        timeout.setSingleShot(true);
+        QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+        auto c = QObject::connect(
+            &yt, &Yt::adaptiveFormatsReady,
+            [&](const QString &vid, const QJsonArray &fmts) {
+                if (vid == v1.id && fmts.size() > 5) {
+                    gotFormats = true;
+                    loop.quit();
+                }
+            });
+        yt.requestAdaptiveFormats(v1.id, false);
+        timeout.start(10000);
+        loop.exec();
+        QObject::disconnect(c);
+    }
+    check(gotFormats, "downloader adaptiveFormats works during SABR playback");
+
+    // 3) Seek to 60s during active SABR playback.
+    ctrl.seek(60.0);
+    bool seekReached = false;
+    {
+        QEventLoop loop;
+        QTimer timeout;
+        timeout.setSingleShot(true);
+        QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+        auto c = QObject::connect(
+            &ctrl, &PlayerController::positionChanged,
+            [&](double pos, double) {
+                if (pos >= 58.0) {
+                    seekReached = true;
+                    loop.quit();
+                }
+            });
+        timeout.start(12000);
+        loop.exec();
+        QObject::disconnect(c);
+    }
+    check(seekReached, "SABR seek to 60s reached >= 58s");
+
+    // 4) Mini-player reparent within same top-level window preserves GL/playback.
+    player->setParent(miniHost);
+    player->setGeometry(miniHost->rect());
+    player->show();
+    {
+        QEventLoop l;
+        QTimer::singleShot(300, &l, &QEventLoop::quit);
+        l.exec();
+    }
+    player->setParent(&host);
+    player->setGeometry(0, 0, 640, 360);
+    player->show();
+    check(player->renderContextReady()
+              && ctrl.phase() == QLatin1String("playing"),
+          "mini-player reparent preserves render context and playing state");
+
+    // 5) Wait for queue prefetch (3.5s timer + rn=1) then advance with next().
+    {
+        QEventLoop l;
+        QTimer::singleShot(4500, &l, &QEventLoop::quit);
+        l.exec();
+    }
+    QElapsedTimer nextTimer;
+    nextTimer.start();
+    qint64 nextResolveMs = -1;
+    qint64 nextFfMs = -1;
+    {
+        QEventLoop loop;
+        QTimer timeout;
+        timeout.setSingleShot(true);
+        QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+        auto c1 = QObject::connect(&yt, &Yt::streamReady, [&](const StreamInfo &) {
+            if (nextResolveMs < 0)
+                nextResolveMs = nextTimer.elapsed();
+        });
+        auto c2 = QObject::connect(player, &PlayerWidget::videoSizeChanged,
+                                   [&](int w, int h) {
+                                       if (w > 0 && h > 0 && nextFfMs < 0) {
+                                           nextFfMs = nextTimer.elapsed();
+                                           loop.quit();
+                                       }
+                                   });
+        ctrl.next();
+        timeout.start(15000);
+        loop.exec();
+        QObject::disconnect(c1);
+        QObject::disconnect(c2);
+    }
+    std::fprintf(stderr, "FUNC-LIVE next() resolve=%lldms firstFrame=%lldms\n",
+                 static_cast<long long>(nextResolveMs),
+                 static_cast<long long>(nextFfMs));
+    check(nextResolveMs >= 0 && nextResolveMs <= 50 && nextFfMs >= 0,
+          "queue prefetch makes ctrl.next() resolve in <= 50 ms");
+
+    ctrl.stop();
+    std::fprintf(stderr, "FUNCTIONAL-LIVE SELFTEST %s\n", ok ? "OK" : "FAIL");
+    return ok;
 }
 
 } // namespace sabr

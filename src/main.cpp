@@ -1071,6 +1071,20 @@ int main(int argc, char *argv[])
         return ok ? 0 : 1;
     }
 
+    if (args.contains(QLatin1String("--selftest-functional-offline"))) {
+        const bool ok = sabr::functionalOfflineSelfTest();
+        std::fprintf(stderr, "SELFTEST functional-offline -> %s\n",
+                     ok ? "OK" : "FAIL");
+        return ok ? 0 : 1;
+    }
+
+    if (args.contains(QLatin1String("--selftest-functional-live"))) {
+        const bool ok = sabr::functionalLiveSelfTest();
+        std::fprintf(stderr, "SELFTEST functional-live -> %s\n",
+                     ok ? "OK" : "FAIL");
+        return ok ? 0 : 1;
+    }
+
     if (args.contains(QLatin1String("--selftest-dates"))) {
         // Relative-date parser (relativeToIso): pure function, no network or
         // GPU. It pins the regression of "hace N semanas" -> seconds -> "hoy".

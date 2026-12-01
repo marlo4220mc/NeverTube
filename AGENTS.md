@@ -3094,6 +3094,7 @@ accumulated frames.
   `video/mp4` VP9, and any SABR error/attestation fall back automatically to
   HLS/edge (`m_sabrBlockedIds` prevents retrying SABR on recovery for that id).
 - **Offline selftests added**: `--selftest-prefetch`, `--selftest-http-framing`,
-  `--selftest-ump`, `--selftest-sabr-proto`, `--selftest-sabr-cache` (plus
-  manual network checks `--selftest-sabr-live` and `--bench-playback`).
+  `--selftest-ump`, `--selftest-sabr-proto`, `--selftest-sabr-cache`,
+  `--selftest-functional-offline` (plus manual network checks
+  `--selftest-sabr-live`, `--selftest-functional-live`, and `--bench-playback`).
 

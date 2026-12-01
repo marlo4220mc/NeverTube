@@ -65,7 +65,8 @@ for t in --selftest-db --selftest-discover --selftest-ssl \
          --selftest-mpris \
          --selftest-settings-page \
          --selftest-prefetch --selftest-http-framing \
-         --selftest-ump --selftest-sabr-proto --selftest-sabr-cache; do
+         --selftest-ump --selftest-sabr-proto --selftest-sabr-cache \
+         --selftest-functional-offline; do
   echo "SELFTEST $t"
   ./build-deb/nevertube "$t"
 done
