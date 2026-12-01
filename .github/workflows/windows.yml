@@ -482,6 +482,12 @@ jobs:
           # the search box's QFrame.
           $rc = Invoke-Selftest '--selftest-suggest-gestures'
           if ($rc -ne 0) { exit $rc }
+          foreach ($t in @('--selftest-prefetch', '--selftest-http-framing',
+                           '--selftest-ump', '--selftest-sabr-proto',
+                           '--selftest-sabr-cache')) {
+            $rc = Invoke-Selftest $t
+            if ($rc -ne 0) { exit $rc }
+          }
           # ONLINE (network), informational, MANUAL DISPATCH ONLY: on a push (or
           # on a dispatch without the online_selftests box ticked) they do not
           # run, so YouTube can never fail this build. When they do run, a

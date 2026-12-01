@@ -10,6 +10,7 @@
 #include <functional>
 
 #include "../models.h"
+#include "sabr_cache.h"
 #include "ump_parser.h"
 
 class QSslSocket;
@@ -95,6 +96,7 @@ public:
     bool hasFailed() const { return m_failed; }
     QString videoId() const { return m_config.videoId; }
     int videoHeight() const { return m_config.videoHeight; }
+    const SabrConfig &config() const { return m_config; }
 
     QByteArray masterPlaylist() const { return m_masterPlaylist; }
     QByteArray videoPlaylist() const { return m_videoPlaylist; }
@@ -205,6 +207,7 @@ private:
     bool m_inFlight = false;
     bool m_reusedSocket = false;
     UmpStreamParser m_ump;
+    SabrMediaCache m_diskCache;
 };
 
 } // namespace sabr

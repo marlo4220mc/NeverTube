@@ -217,6 +217,43 @@ Yt::Yt(QObject *parent)
                 if (!variants.isEmpty())
                     emit streamVariantsReady(videoId, variants);
             });
+    connect(&m_innertube, &Innertube::prefetchReady, this,
+            [this](const QString &videoId, const QJsonArray &formats,
+                   bool isLive) {
+                if (!sabrEnabled() || isLive)
+                    return;
+                const int maxH = m_prefetchHeights.value(videoId, 1080);
+                for (const PrefetchedSabr &p : std::as_const(m_prefetchedSabr)) {
+                    if (p.videoId == videoId && p.maxHeight == maxH
+                        && p.session && !p.session->hasFailed())
+                        return;
+                }
+                sabr::SabrConfig sabrCfg;
+                if (!buildSabrConfig(videoId, formats, maxH, &sabrCfg))
+                    return;
+                auto *sess = new sabr::SabrSession(sabrCfg, this);
+                connect(sess, &sabr::SabrSession::failed, this,
+                        [this, sess](const QString &) {
+                            for (int i = 0; i < m_prefetchedSabr.size(); ++i) {
+                                if (m_prefetchedSabr[i].session == sess) {
+                                    m_prefetchedSabr.removeAt(i);
+                                    break;
+                                }
+                            }
+                            sess->deleteLater();
+                        });
+                m_prefetchedSabr.append(PrefetchedSabr{videoId, maxH, sess});
+                while (m_prefetchedSabr.size() > 2) {
+                    const PrefetchedSabr old = m_prefetchedSabr.takeFirst();
+                    if (old.session) {
+                        old.session->stop();
+                        old.session->deleteLater();
+                    }
+                }
+                NT_DEBUG("E2E sabr prefetch start id=%s maxH=%d\n",
+                         videoId.toUtf8().constData(), maxH);
+                sess->start();
+            });
 }
 
 void Yt::setVisitorStorage(SettingsRepo *settings)
@@ -393,12 +430,27 @@ void Yt::resolveStream(const QString &videoId, int maxHeight,
 
 void Yt::prefetchStream(const QString &videoId, int maxHeight)
 {
+    m_prefetchHeights.insert(videoId, maxHeight);
+    if (m_prefetchHeights.size() > 32)
+        m_prefetchHeights.clear(), m_prefetchHeights.insert(videoId, maxHeight);
     m_innertube.prefetchPlayer(videoId, maxHeight,
                                m_codecProfile == CodecProfile::Modern);
 }
 
+void Yt::clearPrefetchedSabr()
+{
+    for (const PrefetchedSabr &p : std::as_const(m_prefetchedSabr)) {
+        if (p.session) {
+            p.session->stop();
+            p.session->deleteLater();
+        }
+    }
+    m_prefetchedSabr.clear();
+}
+
 void Yt::rotateStreamSession()
 {
+    clearPrefetchedSabr();
     m_innertube.rotateSession();
 }
 
@@ -455,6 +507,90 @@ void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
     auto *guard = new QObject(this);
     auto *innTube = &m_innertube;
     const int gen = ++m_resolveGen;
+
+    if (sabrEnabled() && !forceRefresh) {
+        for (int i = 0; i < m_prefetchedSabr.size(); ++i) {
+            const PrefetchedSabr &p = m_prefetchedSabr.at(i);
+            if (p.videoId == videoId && p.maxHeight == maxHeight && p.session
+                && !p.session->hasFailed()) {
+                sabr::SabrSession *sess = p.session;
+                m_prefetchedSabr.removeAt(i);
+                disconnect(sess, nullptr, this, nullptr);
+
+                auto emitPrefetched = [this, guard, innTube, videoId, gen,
+                                       sess]() {
+                    QVector<int> heights;
+                    QJsonArray formats;
+                    int winClient = 0;
+                    innTube->consumePrefetchedHls(videoId, &heights, &formats,
+                                                  &winClient);
+                    if (!heights.isEmpty())
+                        emit streamHeightsReady(videoId, heights);
+                    if (!formats.isEmpty()) {
+                        const QVector<VideoVariant> vars =
+                            videoVariantsOf(formats);
+                        if (!vars.isEmpty())
+                            emit streamVariantsReady(videoId, vars);
+                    }
+                    const QString origin = m_hls.start();
+                    if (origin.isEmpty()) {
+                        sess->stop();
+                        sess->deleteLater();
+                        guard->deleteLater();
+                        emit resolveError(
+                            QStringLiteral("No se pudo iniciar el servidor local."));
+                        return;
+                    }
+                    const QString sid =
+                        QStringLiteral("%1_%2").arg(videoId).arg(gen);
+                    trackSabrSession(sid, sess);
+                    StreamInfo s;
+                    s.url = origin + QStringLiteral("/sabr/") + sid
+                        + QStringLiteral("/master.m3u8");
+                    s.label = QString::number(sess->videoHeight())
+                        + QLatin1Char('p');
+                    s.height = sess->videoHeight();
+                    s.multipleUrls = false;
+                    s.canBeLive = false;
+                    s.isLive = false;
+                    m_winningClient[videoId] = winClient;
+                    NT_DEBUG("E2E sabr prefetch emit %dp url=%s\n",
+                             sess->videoHeight(), s.url.toUtf8().constData());
+                    guard->deleteLater();
+                    emit streamReady(s);
+                };
+
+                if (sess->isReady()) {
+                    emitPrefetched();
+                    return;
+                }
+                connect(sess, &sabr::SabrSession::ready, guard,
+                        [this, gen, sess, emitPrefetched]() {
+                            if (gen != m_resolveGen) {
+                                sess->stop();
+                                sess->deleteLater();
+                                return;
+                            }
+                            emitPrefetched();
+                        });
+                connect(sess, &sabr::SabrSession::failed, guard,
+                        [this, guard, videoId, maxHeight, preferredClient,
+                         forceRefresh, allowConsumed, gen, sess](
+                            const QString &reason) {
+                            sess->deleteLater();
+                            if (gen != m_resolveGen)
+                                return;
+                            NT_DEBUG("E2E sabr prefetch fallback (%s)\n",
+                                     reason.toUtf8().constData());
+                            guard->deleteLater();
+                            resolveViaInnertube(videoId, maxHeight,
+                                                preferredClient, forceRefresh,
+                                                allowConsumed);
+                        });
+                return;
+            }
+        }
+    }
 
     QMetaObject::Connection guardFail;
     guardFail = connect(innTube, &Innertube::failed, guard,

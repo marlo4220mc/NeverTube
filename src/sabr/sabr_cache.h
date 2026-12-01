@@ -1,0 +1,30 @@
+#pragma once
+
+#include <QByteArray>
+#include <QString>
+#include <QtGlobal>
+
+namespace sabr {
+
+class SabrMediaCache
+{
+public:
+    explicit SabrMediaCache(const QString &dirPath = QString(),
+                            qint64 maxBytes = 128LL * 1024 * 1024);
+
+    static QString defaultDirPath();
+
+    QByteArray get(const QString &videoId, int itag, int seq) const;
+    void put(const QString &videoId, int itag, int seq, const QByteArray &data);
+    void clearAll();
+    qint64 totalBytes() const;
+
+private:
+    QString filePath(const QString &videoId, int itag, int seq) const;
+    void enforceLimit();
+
+    QString m_dir;
+    qint64 m_maxBytes = 128LL * 1024 * 1024;
+};
+
+} // namespace sabr

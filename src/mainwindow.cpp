@@ -76,6 +76,7 @@
 #include "ui/video_list_view.h"
 #include "yt.h"
 #include "yt_innertube.h"
+#include "sabr/sabr_cache.h"
 
 namespace {
 
@@ -2342,6 +2343,7 @@ void MainWindow::resetAppData()
     // 3b. Delete the on-disk HLS resolution cache (avoids reusing expired/
     // throttled URLs; the DB no longer stores any of this).
     QFile::remove(Innertube::hlsCacheFilePath());
+    sabr::SabrMediaCache().clearAll();
     // 4. Clear thumbnail caches (own directories only)
     for (ThumbnailCache *t : {m_homeThumbs, m_globalThumbs,
                                 m_libraryThumbs}) {

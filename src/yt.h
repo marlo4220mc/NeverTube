@@ -246,10 +246,20 @@ private:
     bool buildSabrConfig(const QString &videoId, const QJsonArray &formats,
                          int maxHeight, sabr::SabrConfig *out) const;
     void trackSabrSession(const QString &sessionId, sabr::SabrSession *session);
+    void clearPrefetchedSabr();
+
+    struct PrefetchedSabr
+    {
+        QString videoId;
+        int maxHeight = 0;
+        sabr::SabrSession *session = nullptr;
+    };
 
     HlsServer m_hls;
     Innertube m_innertube;
     QList<QPair<QString, sabr::SabrSession *>> m_sabrSessions;
+    QList<PrefetchedSabr> m_prefetchedSabr;
+    QHash<QString, int> m_prefetchHeights;
     // Last search query: distinguishes the first page (fetchSearch) from the
     // continuation (fetchSearchMore) in Yt::search.
     QString m_searchQuery;

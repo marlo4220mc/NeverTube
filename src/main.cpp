@@ -1053,6 +1053,12 @@ int main(int argc, char *argv[])
         return ok ? 0 : 1;
     }
 
+    if (args.contains(QLatin1String("--selftest-sabr-cache"))) {
+        const bool ok = sabr::sabrCacheSelfTest();
+        std::fprintf(stderr, "SELFTEST sabr-cache -> %s\n", ok ? "OK" : "FAIL");
+        return ok ? 0 : 1;
+    }
+
     if (args.contains(QLatin1String("--selftest-sabr-live"))) {
         const bool ok = sabr::sabrLiveSelfTest();
         std::fprintf(stderr, "SELFTEST sabr-live -> %s\n", ok ? "OK" : "FAIL");

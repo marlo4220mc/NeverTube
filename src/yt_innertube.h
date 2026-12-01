@@ -195,6 +195,12 @@ public slots:
     // the most recent player response for `videoId`. Returns false if absent.
     bool fillSabrClientConfig(const QString &videoId,
                               sabr::SabrConfig *out) const;
+    // Marks a prefetched cache entry as consumed when a pre-buffered SABR
+    // session takes over directly, returning its heights/formats/client.
+    bool consumePrefetchedHls(const QString &videoId,
+                              QVector<int> *heightsOut = nullptr,
+                              QJsonArray *formatsOut = nullptr,
+                              int *winClientOut = nullptr);
 
     // Path of the resolution cache (hls+master) JSON file on disk.
     // Public so the application reset can delete it with the
@@ -215,6 +221,8 @@ signals:
     void formatsFailed(const QString &videoId);
     void formatsReady(const QString &videoId, const QJsonArray &adaptiveFormats,
                       int durationSeconds);
+    void prefetchReady(const QString &videoId, const QJsonArray &adaptiveFormats,
+                       bool isLive);
     void av1SidxReady(const QString &videoId, int itag,
                       const QVector<Av1Fragment> &fragments,
                       qint64 fragmentsStart);

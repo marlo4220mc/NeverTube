@@ -114,6 +114,8 @@ add_executable(nevertube
   src/sabr/proto_wire.h
   src/sabr/ump_parser.cpp
   src/sabr/ump_parser.h
+  src/sabr/sabr_cache.cpp
+  src/sabr/sabr_cache.h
   src/sabr/sabr_session.cpp
   src/sabr/sabr_session.h
   src/sabr/sabr_selftest.cpp

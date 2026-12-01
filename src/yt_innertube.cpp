@@ -1612,6 +1612,16 @@ void Innertube::handlePrefetchPlayer(const QString &videoId, int maxHeight,
         return;
     }
 
+    emit prefetchReady(videoId, adaptiveFormats, isLive);
+
+    if (!isLive && !sabrUrl.isEmpty() && !ustreamerCfg.isEmpty()
+        && qEnvironmentVariableIsSet("NEVERTUBE_SABR")
+        && qEnvironmentVariable("NEVERTUBE_SABR") != QLatin1String("0")) {
+        m_prefetchInFlight = false;
+        m_prefetchVideoId.clear();
+        return;
+    }
+
     // Step 2 of background prefetch: warm AV1 sidx or HLS master body.
     if (preferAv1) {
         QJsonObject bestAv1;
@@ -5170,6 +5180,30 @@ bool Innertube::fillSabrClientConfig(const QString &videoId,
     out->androidSdkVersion = pc.androidSdkVersion;
     out->durationSeconds = it->durationSeconds;
     return !out->ustreamerConfig.isEmpty();
+}
+
+bool Innertube::consumePrefetchedHls(const QString &videoId,
+                                     QVector<int> *heightsOut,
+                                     QJsonArray *formatsOut,
+                                     int *winClientOut)
+{
+    auto it = m_hlsCache.find(videoId);
+    if (it == m_hlsCache.end())
+        return false;
+    const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (it->hlsUrl.isEmpty() || (it->expiresAt > 0 && nowSec >= it->expiresAt)
+        || it->consumed || it->fetchedAtMs <= 0
+        || (nowMs - it->fetchedAtMs) > kPrefetchMaxAgeMs)
+        return false;
+    it->consumed = true;
+    if (heightsOut)
+        *heightsOut = it->heights;
+    if (formatsOut)
+        *formatsOut = it->adaptiveFormats;
+    if (winClientOut)
+        *winClientOut = it->clientIndex;
+    return true;
 }
 
 qint64 Innertube::expireFromUrl(const QString &url) const

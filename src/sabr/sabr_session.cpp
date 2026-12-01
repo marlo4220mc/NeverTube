@@ -272,6 +272,17 @@ void SabrSession::requestSegment(bool isVideo, int seq, SegmentCallback cb)
         pump();
         return;
     }
+    const QByteArray diskData =
+        m_diskCache.get(m_config.videoId, track.itag, seq);
+    if (!diskData.isEmpty()) {
+        track.segments.insert(seq, diskData);
+        recordConsumedSegment(track, seq, -1, -1);
+        evictDistantSegments();
+        if (cb)
+            cb(true, diskData);
+        pump();
+        return;
+    }
     m_waiters.append(Waiter{isVideo, seq, std::move(cb)});
     pump();
 }
@@ -380,7 +391,8 @@ void SabrSession::pump()
         const qint64 vEnd = contiguousEndMs(m_video, m_playerTimeMs);
         const qint64 aEnd = contiguousEndMs(m_audio, m_playerTimeMs);
         const qint64 minEnd = qMin(vEnd, aEnd);
-        if (bestStart >= m_playerTimeMs && bestStart <= minEnd + 15000)
+        if (bestStart >= m_playerTimeMs && bestStart <= minEnd + 15000
+            && minEnd > m_playerTimeMs)
             m_playerTimeMs = minEnd;
         else
             m_playerTimeMs = qMax<qint64>(0, bestStart);
@@ -902,6 +914,7 @@ void SabrSession::handleMediaEnd(const char *data, int size)
         return;
     if (!track->segments.contains(seg.seq))
         ++m_newSegmentsInReq;
+    m_diskCache.put(m_config.videoId, track->itag, seg.seq, seg.data);
     track->segments.insert(seg.seq, std::move(seg.data));
     recordConsumedSegment(*track, seg.seq, seg.startMs, seg.durMs);
     evictDistantSegments();

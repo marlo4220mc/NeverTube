@@ -6,6 +6,8 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QTemporaryDir>
+#include <QThread>
 #include <QTimer>
 #include <QUrl>
 #include <QWidget>
@@ -17,6 +19,7 @@
 #include "../playerwidget.h"
 #include "../yt.h"
 #include "proto_wire.h"
+#include "sabr_cache.h"
 #include "sabr_session.h"
 #include "ump_parser.h"
 
@@ -221,6 +224,50 @@ bool sabrProtoSelfTest()
           "VideoPlaybackAbrRequest encodes all required SABR fields");
 
     std::fprintf(stderr, "SABR-PROTO SELFTEST %s\n", ok ? "OK" : "FAIL");
+    return ok;
+}
+
+bool sabrCacheSelfTest()
+{
+    std::fprintf(stderr, "SABR-CACHE SELFTEST start\n");
+    bool ok = true;
+    const auto check = [&ok](bool cond, const char *what) {
+        std::fprintf(stderr, "SABR-CACHE %s: %s\n", cond ? "OK" : "FAIL", what);
+        if (!cond)
+            ok = false;
+    };
+
+    QTemporaryDir tmp;
+    check(tmp.isValid(), "temp dir created");
+    if (!tmp.isValid())
+        return false;
+
+    SabrMediaCache cache(tmp.path(), 1000);
+    const QByteArray seg1(400, 'A');
+    const QByteArray seg2(400, 'B');
+    const QByteArray seg3(400, 'C');
+
+    cache.put(QStringLiteral("dQw4w9WgXcQ"), 399, 1, seg1);
+    QThread::msleep(20);
+    cache.put(QStringLiteral("dQw4w9WgXcQ"), 399, 2, seg2);
+    check(cache.get(QStringLiteral("dQw4w9WgXcQ"), 399, 1) == seg1,
+          "segment 1 stored and read back");
+    check(cache.totalBytes() == 800, "totalBytes tracks stored segments");
+
+    // Touch seg1 via get() above, then insert seg3 -> exceeds 1000 B cap,
+    // so oldest (seg2) should be evicted while seg1 and seg3 remain.
+    QThread::msleep(20);
+    cache.put(QStringLiteral("dQw4w9WgXcQ"), 399, 3, seg3);
+    check(cache.totalBytes() <= 1000, "LRU cap enforced");
+    check(cache.get(QStringLiteral("dQw4w9WgXcQ"), 399, 3) == seg3,
+          "newest segment retained");
+    check(cache.get(QStringLiteral("bad/id"), 399, 1).isEmpty(),
+          "unsafe videoId rejected");
+
+    cache.clearAll();
+    check(cache.totalBytes() == 0, "clearAll removes all cached segments");
+
+    std::fprintf(stderr, "SABR-CACHE SELFTEST %s\n", ok ? "OK" : "FAIL");
     return ok;
 }
 
