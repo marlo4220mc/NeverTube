@@ -181,12 +181,26 @@ jobs:
       # belt-and-braces; the 2026-10 builds DO import it, so the day the pin
       # moves forward this DLL becomes mandatory (the missing-gate and the
       # import table would catch a bad step).
+      # vulkan-1.dll: some modern libmpv builds import it STATICALLY, and the
+      # dist gate below requires it in the package, so it is bundled from the
+      # official LunarG runtime (without installing anything on the runner).
+      # URL pinned to an exact SDK version: the `latest` alias that used to be
+      # here stopped resolving the runtime zip (LunarG answers 404 for the
+      # version `latest` points at, and its files.json does not publish a
+      # runtime zip for every release). The `X64` archive still carries the x86
+      # DLL inside (an x86/ folder next to x64/), which is why the same pin
+      # serves this job and the x64 one.
       - name: bajar vulkan-1.dll (runtime LunarG x86)
         shell: pwsh
         run: |
-          curl.exe -sL -o vulkan-rt.zip `
-            https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-runtime-components.zip
+          $url = 'https://sdk.lunarg.com/sdk/download/1.4.363.0/windows/VulkanRT-X64-1.4.363.0-Components.zip'
+          $sha = 'a25a927aa8b9f0371048f1861cf88ac3b9bc9b1fb332c42d897c8ab32695769a'
+          curl.exe -sL --retry 3 --retry-delay 5 -o vulkan-rt.zip $url
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $got = (Get-FileHash -Algorithm SHA256 vulkan-rt.zip).Hash.ToLowerInvariant()
+          if ($got -ne $sha) {
+            throw "sha256 mismatch for vulkan runtime: got $got, pinned $sha" }
+          "sha256 OK: $got"
           & "$env:ProgramFiles/7-Zip/7z.exe" x -y -ovulkan-rt vulkan-rt.zip | Out-Null
           $vk = Get-ChildItem vulkan-rt -Recurse -Filter vulkan-1.dll |
             Where-Object { $_.FullName -match '\\x86\\' } | Select-Object -First 1
@@ -215,6 +229,10 @@ jobs:
       # find_library looks for the other name). Then configure with -A Win32 and
       # -DNEVERTUBE_MPV_ON_X86=ON, which is what tells CMake that THIS 32-bit
       # build links mpv instead of the FfmpegBackend.
+      - name: guard identificadores reservados de Windows (near/far/small)
+        shell: pwsh
+        run: ./tools/check_win_reserved.ps1
+
       - name: configure (Win32 + MPV_DEV_DIR + import-lib MSVC x86)
         shell: pwsh
         run: |

@@ -5828,69 +5828,69 @@ bool relativeDateSelfTest()
             return -1;
         return d.secsTo(QDateTime::currentDateTimeUtc());
     };
-    const auto near = [&deltaSecs](const QString &text, qint64 want) {
+    const auto nearEnough = [&deltaSecs](const QString &text, qint64 want) {
         const qint64 got = deltaSecs(text);
         return got >= 0 && qAbs(got - want) <= 5;
     };
 
     // THE BUG (regression this test pins down): "semanas" must NOT fall into
     // seconds, or the date ends up 2 s from now and publishedLabel paints "hoy".
-    check(near(QStringLiteral("hace 2 semanas"), 2 * 7 * 86400),
+    check(nearEnough(QStringLiteral("hace 2 semanas"), 2 * 7 * 86400),
           "hace 2 semanas -> 14 dias (no 'hoy')");
-    check(near(QStringLiteral("hace 4 semanas"), 4 * 7 * 86400),
+    check(nearEnough(QStringLiteral("hace 4 semanas"), 4 * 7 * 86400),
           "hace 4 semanas -> 28 dias (no 'hoy')");
-    check(near(QStringLiteral("hace 1 semana"), 7 * 86400),
+    check(nearEnough(QStringLiteral("hace 1 semana"), 7 * 86400),
           "hace 1 semana -> 7 dias");
     // Remaining units, no regression.
-    check(near(QStringLiteral("hace 5 segundos"), 5),
+    check(nearEnough(QStringLiteral("hace 5 segundos"), 5),
           "hace 5 segundos -> 5 s");
-    check(near(QStringLiteral("hace 51 minutos"), 51 * 60),
+    check(nearEnough(QStringLiteral("hace 51 minutos"), 51 * 60),
           "hace 51 minutos -> minutos");
-    check(near(QStringLiteral("hace 4 horas"), 4 * 3600),
+    check(nearEnough(QStringLiteral("hace 4 horas"), 4 * 3600),
           "hace 4 horas -> horas");
-    check(near(QStringLiteral("hace 3 días"), 3 * 86400),
+    check(nearEnough(QStringLiteral("hace 3 días"), 3 * 86400),
           "hace 3 dias -> dias");
-    check(near(QStringLiteral("hace 1 mes"), 30 * 86400),
+    check(nearEnough(QStringLiteral("hace 1 mes"), 30 * 86400),
           "hace 1 mes -> meses");
-    check(near(QStringLiteral("hace 4 años"), 4 * 365 * 86400),
+    check(nearEnough(QStringLiteral("hace 4 años"), 4 * 365 * 86400),
           "hace 4 anos -> anos");
     // Abbreviations of the modern lockup ("hace 8 h", "hace 3 d", "hace 2 m").
-    check(near(QStringLiteral("hace 8 h"), 8 * 3600), "hace 8 h -> horas");
-    check(near(QStringLiteral("hace 3 d"), 3 * 86400), "hace 3 d -> dias");
-    check(near(QStringLiteral("hace 2 m"), 2 * 30 * 86400),
+    check(nearEnough(QStringLiteral("hace 8 h"), 8 * 3600), "hace 8 h -> horas");
+    check(nearEnough(QStringLiteral("hace 3 d"), 3 * 86400), "hace 3 d -> dias");
+    check(nearEnough(QStringLiteral("hace 2 m"), 2 * 30 * 86400),
           "hace 2 m -> meses");
     // Prefix of live/premieres and the English forms.
-    check(near(QStringLiteral("Emitido hace 6 horas"), 6 * 3600),
+    check(nearEnough(QStringLiteral("Emitido hace 6 horas"), 6 * 3600),
           "prefijo 'Emitido hace 6 horas'");
-    check(near(QStringLiteral("2 weeks ago"), 14 * 86400),
+    check(nearEnough(QStringLiteral("2 weeks ago"), 14 * 86400),
           "2 weeks ago -> 14 dias (no segundos)");
-    check(near(QStringLiteral("2 months ago"), 2 * 30 * 86400),
+    check(nearEnough(QStringLiteral("2 months ago"), 2 * 30 * 86400),
           "2 months ago -> meses");
-    check(near(QStringLiteral("hace 3 semanas"), 3 * 7 * 86400),
+    check(nearEnough(QStringLiteral("hace 3 semanas"), 3 * 7 * 86400),
           "hace 3 semanas -> 21 dias (colision ya resuelta)");
     // The parser no longer depends on the language: PORTUGUESE (a language
     // supported by the app) uses "ha", not "hace", and "mes" carries an accent.
     // Before it was not recognized.
-    check(near(QStringLiteral("há 2 semanas"), 14 * 86400),
+    check(nearEnough(QStringLiteral("há 2 semanas"), 14 * 86400),
           "pt 'há 2 semanas' -> 14 dias");
-    check(near(QStringLiteral("há 3 dias"), 3 * 86400),
+    check(nearEnough(QStringLiteral("há 3 dias"), 3 * 86400),
           "pt 'há 3 dias' -> dias");
-    check(near(QStringLiteral("há 1 mês"), 30 * 86400),
+    check(nearEnough(QStringLiteral("há 1 mês"), 30 * 86400),
           "pt 'há 1 mês' (acento) -> meses");
-    check(near(QStringLiteral("há 2 anos"), 2 * 365 * 86400),
+    check(nearEnough(QStringLiteral("há 2 anos"), 2 * 365 * 86400),
           "pt 'há 2 anos' -> anos");
-    check(near(QStringLiteral("há 5 minutos"), 5 * 60),
+    check(nearEnough(QStringLiteral("há 5 minutos"), 5 * 60),
           "pt 'há 5 minutos' -> minutos");
-    check(near(QStringLiteral("Transmitido há 2 horas"), 2 * 3600),
+    check(nearEnough(QStringLiteral("Transmitido há 2 horas"), 2 * 3600),
           "pt prefijo 'Transmitido há 2 horas'");
     // Varied English and the article "a"/"an" (without an explicit number).
-    check(near(QStringLiteral("Streamed 3 hours ago"), 3 * 3600),
+    check(nearEnough(QStringLiteral("Streamed 3 hours ago"), 3 * 3600),
           "en 'Streamed 3 hours ago'");
-    check(near(QStringLiteral("1 year ago"), 365 * 86400),
+    check(nearEnough(QStringLiteral("1 year ago"), 365 * 86400),
           "en '1 year ago'");
-    check(near(QStringLiteral("a year ago"), 365 * 86400),
+    check(nearEnough(QStringLiteral("a year ago"), 365 * 86400),
           "en 'a year ago' (articulo)");
-    check(near(QStringLiteral("2 seconds ago"), 2),
+    check(nearEnough(QStringLiteral("2 seconds ago"), 2),
           "en '2 seconds ago' -> 2 s");
     // Texts that are not a date -> empty (without crashing).
     check(relativeToIso(QString()).isEmpty(), "texto vacio -> vacio");

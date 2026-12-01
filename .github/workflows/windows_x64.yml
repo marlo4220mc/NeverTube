@@ -36,8 +36,13 @@ jobs:
       # fire here — the i686 deliverable is the one that carries the pinned
       # 2026-03 build for that reason (windows_x86_win10.yml). If it ever fires,
       # move these two to an earlier build (tag + release asset name).
-      MPV_TAG: '20260924'
-      MPV_ASSET: 'mpv-dev-x86_64-20260924-git-2a4eb8067c.7z'
+      # shinchiro prunes old builds (a pin older than ~2 months 404s: that is
+      # what happened to 20260924), so this pin has to be bumped periodically;
+      # the SHA-256 keeps the artifact itself honest when it is.
+      # https://github.com/shinchiro/mpv-winbuild-cmake/releases
+      MPV_TAG: '20261111'
+      MPV_ASSET: 'mpv-dev-x86_64-20261111-git-bcde6b93cc.7z'
+      MPV_SHA256: '273c079b11ea5575822f972756f4c9a71149a5c10130353abeb8586738938452'
       # Qt is DOWNLOADED from a release of a separate build repository, not read
       # from this checkout and not compiled here. Qt stopped publishing Windows
       # binaries at 5.15.2 (the 5.15.19 archive is source only), so the tree is
@@ -100,11 +105,22 @@ jobs:
       - name: bajar mpv-dev x86_64 (moderno)
         shell: pwsh
         run: |
+          if (-not $env:MPV_TAG -or -not $env:MPV_ASSET -or -not $env:MPV_SHA256) {
+            Write-Host 'MPV_TAG/MPV_ASSET/MPV_SHA256 vacíos'; exit 1 }
           $url = "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/$env:MPV_TAG/$env:MPV_ASSET"
           Write-Host "mpv: $url"
-          curl.exe -sL -o mpv-dev.7z $url
+          $arc = Join-Path $env:RUNNER_TEMP 'mpv-dev.7z'
+          # A pruned release (shinchiro deletes old tags) answers with a tiny
+          # HTML/404 body instead of the archive; the sha256 below is what turns
+          # that into a red build instead of a mysterious 7z "Is not archive".
+          curl.exe -sL --retry 3 --retry-delay 5 -o $arc $url
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & "$env:ProgramFiles/7-Zip/7z.exe" x -y -ompv-dev mpv-dev.7z
+          $got = (Get-FileHash -Algorithm SHA256 $arc).Hash.ToLowerInvariant()
+          if ($env:MPV_SHA256 -notmatch '^[0-9a-f]{64}$' -or $got -ne $env:MPV_SHA256) {
+            throw "sha256 mismatch for mpv-dev: got $got, pinned $env:MPV_SHA256 (¿tag $env:MPV_TAG podado? bump del pin)"
+          }
+          "sha256 OK: $got"
+          & "$env:ProgramFiles/7-Zip/7z.exe" x -y -ompv-dev $arc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem mpv-dev -Recurse -File | Select-Object FullName
 
@@ -112,12 +128,22 @@ jobs:
       # not). On Win10 it usually comes with the GPU driver, but it is bundled
       # so as not to depend on that (official LunarG runtime, without installing
       # anything on the runner).
+      # URL pinned to an exact SDK version: the `latest` alias that used to be
+      # here stopped resolving the runtime zip (LunarG answers 404 for the
+      # version `latest` points at, and its files.json no longer publishes a
+      # runtime zip for every release). The `X64` archive still carries the x86
+      # DLL inside (x86/ + x64/), which is why the same pin serves both jobs.
       - name: bajar vulkan-1.dll (runtime LunarG x64)
         shell: pwsh
         run: |
-          curl.exe -sL -o vulkan-rt.zip `
-            https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-runtime-components.zip
+          $url = 'https://sdk.lunarg.com/sdk/download/1.4.363.0/windows/VulkanRT-X64-1.4.363.0-Components.zip'
+          $sha = 'a25a927aa8b9f0371048f1861cf88ac3b9bc9b1fb332c42d897c8ab32695769a'
+          curl.exe -sL --retry 3 --retry-delay 5 -o vulkan-rt.zip $url
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $got = (Get-FileHash -Algorithm SHA256 vulkan-rt.zip).Hash.ToLowerInvariant()
+          if ($got -ne $sha) {
+            throw "sha256 mismatch for vulkan runtime: got $got, pinned $sha" }
+          "sha256 OK: $got"
           & "$env:ProgramFiles/7-Zip/7z.exe" x -y -ovulkan-rt vulkan-rt.zip | Out-Null
           $vk = Get-ChildItem vulkan-rt -Recurse -Filter vulkan-1.dll |
             Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
@@ -146,6 +172,10 @@ jobs:
       # MSVC x64 import-lib from the DLL: dumpbin /exports -> .def ->
       # lib /machine:x64 -> mpv-2.lib (and libmpv-2.lib, in case CMake's
       # find_library looks for the other name). Then configure with -A x64.
+      - name: guard identificadores reservados de Windows (near/far/small)
+        shell: pwsh
+        run: ./tools/check_win_reserved.ps1
+
       - name: configure (x64 + MPV_DEV_DIR + import-lib MSVC)
         shell: pwsh
         run: |

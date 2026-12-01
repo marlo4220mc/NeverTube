@@ -304,10 +304,14 @@ public:
         fmt.setSampleType(QAudioFormat::SignedInt);
         const QAudioDeviceInfo dev = QAudioDeviceInfo::defaultOutputDevice();
         if (!dev.isNull() && !dev.isFormatSupported(fmt)) {
-            const QAudioFormat near = dev.nearestFormat(fmt);
-            if (near.sampleRate() > 0) {
+            // windef.h (<windows.h>) does `#define near`: MSVC then turns a
+            // variable named near into a syntax error (C2513, "no variable
+            // declared before '='") on a line that looks perfectly fine.
+            // Never name a variable near/far/small in this TU.
+            const QAudioFormat nearFmt = dev.nearestFormat(fmt);
+            if (nearFmt.sampleRate() > 0) {
                 QAudioFormat cand = fmt;
-                cand.setSampleRate(near.sampleRate());
+                cand.setSampleRate(nearFmt.sampleRate());
                 if (dev.isFormatSupported(cand))
                     fmt = cand;
             }

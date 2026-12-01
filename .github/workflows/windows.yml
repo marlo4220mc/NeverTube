@@ -126,6 +126,10 @@ jobs:
       # dumpbin→def→lib step that mpv did need is NOT necessary (its dev-package only brought the
       # MinGW libmpv.dll.a, not linkable by MSVC). FFMPEG_DEV_DIR is already the
       # default value in CMake; it is passed explicitly so it shows up in the log.
+      - name: guard identificadores reservados de Windows (near/far/small)
+        shell: pwsh
+        run: ./tools/check_win_reserved.ps1
+
       - name: configure (WIN32 x86 + FFmpeg vendorizado)
         shell: pwsh
         run: |
