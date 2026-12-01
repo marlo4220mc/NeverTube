@@ -336,6 +336,17 @@ void PlayerWidget::onEndFile(PlaybackBackend::EndReason reason,
         updateWatchdogTimer();
         break;
     case PlaybackBackend::EndReason::Error:
+        if (m_duration > 0.0 && m_position > 1.0
+            && m_position < m_duration - 3.0) {
+            if (m_state != QLatin1String("error")) {
+                m_state = QStringLiteral("error");
+                emit stateChanged();
+            }
+            NT_DEBUG("E2E error mid-stream pos=%.2f dur=%.2f (%s)\n",
+                     m_position, m_duration, errorText.toUtf8().constData());
+            emit streamInterrupted();
+            return;
+        }
         if (m_state != QLatin1String("error")) {
             m_state = QStringLiteral("error");
             emit stateChanged();

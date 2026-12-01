@@ -155,8 +155,6 @@ MpvBackend::MpvBackend(QObject *parent)
     mpv_set_option_string(m_mpv, "cache-initial", "1MiB");
     mpv_set_option_string(m_mpv, "cache-pause-initial", "no");
     mpv_set_option_string(m_mpv, "cache-pause-wait", "0.5");
-    mpv_set_option_string(m_mpv, "demuxer-lavf-o", "http_persistent=1");
-    mpv_set_option_string(m_mpv, "stream-lavf-o", "http_persistent=1");
     // SOFTWARE decoder threads (vd=lavc -> h264/vp9/av1 parallelize via
     // frame-threading). Ideal = core count capped at 4: going higher on
     // 2-core CPUs is thread oversubscription. With hwdec active it does not

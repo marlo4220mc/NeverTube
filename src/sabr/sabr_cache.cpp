@@ -43,18 +43,20 @@ SabrMediaCache::SabrMediaCache(const QString &dirPath, qint64 maxBytes)
 {
 }
 
-QString SabrMediaCache::filePath(const QString &videoId, int itag, int seq) const
+QString SabrMediaCache::filePath(const QString &videoId, int itag, quint64 lmt,
+                                 int seq) const
 {
     return m_dir + QLatin1Char('/') + videoId + QLatin1Char('_')
-        + QString::number(itag) + QLatin1Char('_') + QString::number(seq)
-        + QStringLiteral(".bin");
+        + QString::number(itag) + QLatin1Char('_') + QString::number(lmt)
+        + QLatin1Char('_') + QString::number(seq) + QStringLiteral(".bin");
 }
 
-QByteArray SabrMediaCache::get(const QString &videoId, int itag, int seq) const
+QByteArray SabrMediaCache::get(const QString &videoId, int itag, quint64 lmt,
+                               int seq) const
 {
     if (!isSafeId(videoId) || itag <= 0 || seq <= 0)
         return QByteArray();
-    const QString path = filePath(videoId, itag, seq);
+    const QString path = filePath(videoId, itag, lmt, seq);
     QFile f(path);
     if (!f.exists() || !f.open(QIODevice::ReadOnly))
         return QByteArray();
@@ -70,14 +72,14 @@ QByteArray SabrMediaCache::get(const QString &videoId, int itag, int seq) const
     return data;
 }
 
-void SabrMediaCache::put(const QString &videoId, int itag, int seq,
+void SabrMediaCache::put(const QString &videoId, int itag, quint64 lmt, int seq,
                          const QByteArray &data)
 {
     if (!isSafeId(videoId) || itag <= 0 || seq <= 0 || data.isEmpty()
         || data.size() > m_maxBytes)
         return;
     QDir().mkpath(m_dir);
-    const QString path = filePath(videoId, itag, seq);
+    const QString path = filePath(videoId, itag, lmt, seq);
     if (QFile::exists(path))
         return;
     const QString tmp = path + QStringLiteral(".tmp");

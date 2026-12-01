@@ -5,6 +5,8 @@
 #include <QVector>
 #include <QtGlobal>
 
+#include <utility>
+
 namespace sabr {
 
 enum class WireType : quint8

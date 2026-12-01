@@ -1615,7 +1615,6 @@ void Innertube::handlePrefetchPlayer(const QString &videoId, int maxHeight,
     emit prefetchReady(videoId, adaptiveFormats, isLive);
 
     if (!isLive && !sabrUrl.isEmpty() && !ustreamerCfg.isEmpty()
-        && qEnvironmentVariableIsSet("NEVERTUBE_SABR")
         && qEnvironmentVariable("NEVERTUBE_SABR") != QLatin1String("0")) {
         m_prefetchInFlight = false;
         m_prefetchVideoId.clear();

@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <limits>
 #include <memory>
+#include <utility>
 
 #include "debug.h"
 #include "db/repositories.h"
@@ -27,8 +28,7 @@ namespace {
 
 bool sabrEnabled()
 {
-    return qEnvironmentVariableIsSet("NEVERTUBE_SABR")
-        && qEnvironmentVariable("NEVERTUBE_SABR") != QLatin1String("0");
+    return qEnvironmentVariable("NEVERTUBE_SABR") != QLatin1String("0");
 }
 
 // Sentinel for m_winningClient (Innertube client indexes are >= 0).
@@ -232,6 +232,7 @@ Yt::Yt(QObject *parent)
                 if (!buildSabrConfig(videoId, formats, maxH, &sabrCfg))
                     return;
                 auto *sess = new sabr::SabrSession(sabrCfg, this);
+                sess->setPrefetchOnly(true);
                 connect(sess, &sabr::SabrSession::failed, this,
                         [this, sess](const QString &) {
                             for (int i = 0; i < m_prefetchedSabr.size(); ++i) {
@@ -431,8 +432,10 @@ void Yt::resolveStream(const QString &videoId, int maxHeight,
 void Yt::prefetchStream(const QString &videoId, int maxHeight)
 {
     m_prefetchHeights.insert(videoId, maxHeight);
-    if (m_prefetchHeights.size() > 32)
-        m_prefetchHeights.clear(), m_prefetchHeights.insert(videoId, maxHeight);
+    if (m_prefetchHeights.size() > 32) {
+        m_prefetchHeights.clear();
+        m_prefetchHeights.insert(videoId, maxHeight);
+    }
     m_innertube.prefetchPlayer(videoId, maxHeight,
                                m_codecProfile == CodecProfile::Modern);
 }
@@ -452,6 +455,19 @@ void Yt::rotateStreamSession()
 {
     clearPrefetchedSabr();
     m_innertube.rotateSession();
+}
+
+void Yt::stopActiveStreams()
+{
+    for (const auto &pair : std::as_const(m_sabrSessions)) {
+        m_hls.unregisterSabrSession(pair.first);
+        if (pair.second) {
+            disconnect(pair.second, nullptr, this, nullptr);
+            pair.second->stop();
+            pair.second->deleteLater();
+        }
+    }
+    m_sabrSessions.clear();
 }
 
 // The ADAPTIVE FORMATS of a video, for the downloader.
@@ -508,7 +524,7 @@ void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
     auto *innTube = &m_innertube;
     const int gen = ++m_resolveGen;
 
-    if (sabrEnabled() && !forceRefresh) {
+    if (sabrEnabled() && !forceRefresh && !m_sabrBlockedIds.contains(videoId)) {
         for (int i = 0; i < m_prefetchedSabr.size(); ++i) {
             const PrefetchedSabr &p = m_prefetchedSabr.at(i);
             if (p.videoId == videoId && p.maxHeight == maxHeight && p.session
@@ -516,6 +532,7 @@ void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
                 sabr::SabrSession *sess = p.session;
                 m_prefetchedSabr.removeAt(i);
                 disconnect(sess, nullptr, this, nullptr);
+                sess->setPrefetchOnly(false);
 
                 auto emitPrefetched = [this, guard, innTube, videoId, gen,
                                        sess]() {
@@ -578,6 +595,9 @@ void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
                          forceRefresh, allowConsumed, gen, sess](
                             const QString &reason) {
                             sess->deleteLater();
+                            if (m_sabrBlockedIds.size() > 64)
+                                m_sabrBlockedIds.clear();
+                            m_sabrBlockedIds.insert(videoId);
                             if (gen != m_resolveGen)
                                 return;
                             NT_DEBUG("E2E sabr prefetch fallback (%s)\n",
@@ -775,9 +795,10 @@ void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
     };
 
     connect(innTube, &Innertube::formatsReady, guard,
-            [this, guard, innTube, videoId, maxHeight, gen, edgeUrl,
-             edgeAudioUrl, edgeH, av1Hls, av1H, cachedFormats, av1SidxPending,
-             sabrPending, hlsArrived, pendingHlsUrl, pendingHeights, finishHls](
+            [this, guard, innTube, videoId, maxHeight, forceRefresh, gen,
+             edgeUrl, edgeAudioUrl, edgeH, av1Hls, av1H, cachedFormats,
+             av1SidxPending, sabrPending, hlsArrived, pendingHlsUrl,
+             pendingHeights, finishHls](
                 const QString &vid, const QJsonArray &formats, int dur) {
                 if (vid != videoId || gen != m_resolveGen)
                     return;
@@ -793,7 +814,8 @@ void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
                     NT_DEBUG("E2E edge respaldo %dp %s\n", *edgeH,
                              videoUrl.toUtf8().constData());
                 }
-                if (sabrEnabled() && !innTube->lastIsLive()) {
+                if (sabrEnabled() && !innTube->lastIsLive()
+                    && !(forceRefresh && m_sabrBlockedIds.contains(videoId))) {
                     sabr::SabrConfig sabrCfg;
                     if (buildSabrConfig(videoId, formats, maxHeight, &sabrCfg)) {
                         *sabrPending = true;
@@ -819,6 +841,7 @@ void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
                                                       *pendingHeights);
                                         return;
                                     }
+                                    disconnect(sess, nullptr, guard, nullptr);
                                     trackSabrSession(sid, sess);
                                     StreamInfo s;
                                     s.url = origin + QStringLiteral("/sabr/")
@@ -839,11 +862,14 @@ void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
                                     emit streamReady(s);
                                 });
                         connect(sess, &sabr::SabrSession::failed, guard,
-                                [this, gen, sid, sess, sabrPending, hlsArrived,
-                                 pendingHlsUrl, pendingHeights,
+                                [this, videoId, gen, sid, sess, sabrPending,
+                                 hlsArrived, pendingHlsUrl, pendingHeights,
                                  finishHls](const QString &reason) {
                                     m_hls.unregisterSabrSession(sid);
                                     sess->deleteLater();
+                                    if (m_sabrBlockedIds.size() > 64)
+                                        m_sabrBlockedIds.clear();
+                                    m_sabrBlockedIds.insert(videoId);
                                     if (gen != m_resolveGen)
                                         return;
                                     *sabrPending = false;
@@ -966,10 +992,29 @@ void Yt::trackSabrSession(const QString &sessionId, sabr::SabrSession *session)
 {
     m_hls.registerSabrSession(sessionId, session);
     m_sabrSessions.append(qMakePair(sessionId, session));
+    connect(session, &sabr::SabrSession::failed, this,
+            [this, sessionId, session](const QString &reason) {
+                const QString vid = session->videoId();
+                m_hls.unregisterSabrSession(sessionId);
+                for (int i = 0; i < m_sabrSessions.size(); ++i) {
+                    if (m_sabrSessions[i].second == session) {
+                        m_sabrSessions.removeAt(i);
+                        break;
+                    }
+                }
+                session->deleteLater();
+                if (m_sabrBlockedIds.size() > 64)
+                    m_sabrBlockedIds.clear();
+                m_sabrBlockedIds.insert(vid);
+                NT_DEBUG("E2E sabr mid-stream failed id=%s (%s)\n",
+                         vid.toUtf8().constData(), reason.toUtf8().constData());
+                emit streamInterrupted(vid);
+            });
     while (m_sabrSessions.size() > 2) {
         const auto old = m_sabrSessions.takeFirst();
         m_hls.unregisterSabrSession(old.first);
         if (old.second) {
+            disconnect(old.second, nullptr, this, nullptr);
             old.second->stop();
             old.second->deleteLater();
         }

@@ -13,6 +13,7 @@
 #include <QtMath>
 
 #include <algorithm>
+#include <utility>
 
 #include "../debug.h"
 #include "../yt_innertube.h"
@@ -263,6 +264,7 @@ void SabrSession::requestSegment(bool isVideo, int seq, SegmentCallback cb)
             cb(false, QByteArray());
         return;
     }
+    m_prefetchOnly = false;
     TrackState &track = isVideo ? m_video : m_audio;
     track.lastRequestedSeq = seq;
     const auto it = track.segments.constFind(seq);
@@ -273,7 +275,7 @@ void SabrSession::requestSegment(bool isVideo, int seq, SegmentCallback cb)
         return;
     }
     const QByteArray diskData =
-        m_diskCache.get(m_config.videoId, track.itag, seq);
+        m_diskCache.get(m_config.videoId, track.itag, track.lmt, seq);
     if (!diskData.isEmpty()) {
         track.segments.insert(seq, diskData);
         recordConsumedSegment(track, seq, -1, -1);
@@ -400,7 +402,7 @@ void SabrSession::pump()
         return;
     }
 
-    if (!m_readyEmitted)
+    if (!m_readyEmitted || m_prefetchOnly)
         return;
 
     const qint64 playheadMs = qMax(
@@ -914,7 +916,8 @@ void SabrSession::handleMediaEnd(const char *data, int size)
         return;
     if (!track->segments.contains(seg.seq))
         ++m_newSegmentsInReq;
-    m_diskCache.put(m_config.videoId, track->itag, seg.seq, seg.data);
+    m_diskCache.put(m_config.videoId, track->itag, track->lmt, seg.seq,
+                    seg.data);
     track->segments.insert(seg.seq, std::move(seg.data));
     recordConsumedSegment(*track, seg.seq, seg.startMs, seg.durMs);
     evictDistantSegments();

@@ -82,6 +82,16 @@ PlayerController::PlayerController(Yt *yt, PlayerWidget *player,
                  nextId.toUtf8().constData());
         m_yt->prefetchStream(nextId, m_maxHeight);
     });
+    if (m_yt) {
+        connect(m_yt, &Yt::streamInterrupted, this,
+                [this](const QString &videoId) {
+                    if (m_isLocalFile || m_index < 0
+                        || m_index >= m_queue.size())
+                        return;
+                    if (m_queue.at(m_index).id == videoId)
+                        onStreamInterrupted();
+                });
+    }
     if (QCoreApplication *app = QCoreApplication::instance())
         connect(app, &QCoreApplication::aboutToQuit, this,
                 [this] { savePosition(); });
@@ -837,6 +847,8 @@ void PlayerController::stop()
     if (m_prefetchTimer)
         m_prefetchTimer->stop();
     m_lastPrefetchedNextId.clear();
+    if (m_yt)
+        m_yt->stopActiveStreams();
     m_player->stop();
     m_index = -1;
     m_queue.clear();

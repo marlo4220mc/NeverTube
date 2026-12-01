@@ -91,6 +91,7 @@ public:
 
     void start();
     void stop();
+    void setPrefetchOnly(bool on) { m_prefetchOnly = on; }
 
     bool isReady() const { return m_readyEmitted; }
     bool hasFailed() const { return m_failed; }
@@ -184,6 +185,7 @@ private:
     bool m_readyEmitted = false;
     bool m_failed = false;
     bool m_stopped = false;
+    bool m_prefetchOnly = false;
 
     QHash<quint32, PartialSegment> m_partialSegments;
     QVector<Waiter> m_waiters;

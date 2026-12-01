@@ -246,22 +246,27 @@ bool sabrCacheSelfTest()
     const QByteArray seg1(400, 'A');
     const QByteArray seg2(400, 'B');
     const QByteArray seg3(400, 'C');
+    const QByteArray seg1NewLmt(120, 'D');
 
-    cache.put(QStringLiteral("dQw4w9WgXcQ"), 399, 1, seg1);
+    cache.put(QStringLiteral("dQw4w9WgXcQ"), 399, 100ULL, 1, seg1);
     QThread::msleep(20);
-    cache.put(QStringLiteral("dQw4w9WgXcQ"), 399, 2, seg2);
-    check(cache.get(QStringLiteral("dQw4w9WgXcQ"), 399, 1) == seg1,
+    cache.put(QStringLiteral("dQw4w9WgXcQ"), 399, 100ULL, 2, seg2);
+    check(cache.get(QStringLiteral("dQw4w9WgXcQ"), 399, 100ULL, 1) == seg1,
           "segment 1 stored and read back");
     check(cache.totalBytes() == 800, "totalBytes tracks stored segments");
 
     // Touch seg1 via get() above, then insert seg3 -> exceeds 1000 B cap,
     // so oldest (seg2) should be evicted while seg1 and seg3 remain.
     QThread::msleep(20);
-    cache.put(QStringLiteral("dQw4w9WgXcQ"), 399, 3, seg3);
+    cache.put(QStringLiteral("dQw4w9WgXcQ"), 399, 100ULL, 3, seg3);
     check(cache.totalBytes() <= 1000, "LRU cap enforced");
-    check(cache.get(QStringLiteral("dQw4w9WgXcQ"), 399, 3) == seg3,
+    check(cache.get(QStringLiteral("dQw4w9WgXcQ"), 399, 100ULL, 3) == seg3,
           "newest segment retained");
-    check(cache.get(QStringLiteral("bad/id"), 399, 1).isEmpty(),
+    cache.put(QStringLiteral("dQw4w9WgXcQ"), 399, 200ULL, 1, seg1NewLmt);
+    check(cache.get(QStringLiteral("dQw4w9WgXcQ"), 399, 200ULL, 1)
+              == seg1NewLmt,
+          "different lmt stored separately without collision");
+    check(cache.get(QStringLiteral("bad/id"), 399, 100ULL, 1).isEmpty(),
           "unsafe videoId rejected");
 
     cache.clearAll();
@@ -423,6 +428,75 @@ bool playbackBenchSelfTest()
 
     const bool ok1 = runVideo(QStringLiteral("dQw4w9WgXcQ"), "cold");
 
+    // Quality switch test (1080p -> 360p) reusing cached player response.
+    bool okSwitch = false;
+    {
+        VideoInfo v;
+        v.id = QStringLiteral("dQw4w9WgXcQ");
+        ctrl.setMaxHeight(360);
+        QElapsedTimer t;
+        t.start();
+        qint64 swRes = -1;
+        qint64 swFf = -1;
+        QEventLoop loop;
+        QTimer timeout;
+        timeout.setSingleShot(true);
+        QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+        auto c1 = QObject::connect(&yt, &Yt::streamReady, [&](const StreamInfo &) {
+            if (swRes < 0)
+                swRes = t.elapsed();
+        });
+        auto c2 = QObject::connect(player, &PlayerWidget::videoSizeChanged,
+                                   [&](int w, int h) {
+                                       if (w > 0 && h > 0 && swFf < 0) {
+                                           swFf = t.elapsed();
+                                           loop.quit();
+                                       }
+                                   });
+        ctrl.playQueue(QVector<VideoInfo>{v}, 0, 0);
+        timeout.start(15000);
+        loop.exec();
+        QObject::disconnect(c1);
+        QObject::disconnect(c2);
+        if (swFf >= 0) {
+            t.restart();
+            swRes = -1;
+            swFf = -1;
+            ctrl.setMaxHeight(1080);
+            QEventLoop loop2;
+            QTimer timeout2;
+            timeout2.setSingleShot(true);
+            QObject::connect(&timeout2, &QTimer::timeout, &loop2,
+                             &QEventLoop::quit);
+            auto s1 = QObject::connect(&yt, &Yt::streamReady,
+                                       [&](const StreamInfo &) {
+                                           if (swRes < 0)
+                                               swRes = t.elapsed();
+                                       });
+            auto s2 = QObject::connect(player, &PlayerWidget::videoSizeChanged,
+                                       [&](int w, int h) {
+                                           if (w > 0 && h > 0 && swFf < 0) {
+                                               swFf = t.elapsed();
+                                               loop2.quit();
+                                           }
+                                       });
+            ctrl.switchQuality();
+            timeout2.start(15000);
+            loop2.exec();
+            QObject::disconnect(s1);
+            QObject::disconnect(s2);
+            okSwitch = (swFf >= 0);
+            std::fprintf(stderr,
+                         "BENCH %-12s id=dQw4w9WgXcQ resolve=%lldms "
+                         "firstFrame=%lldms %s\n",
+                         "switch1080", static_cast<long long>(swRes),
+                         static_cast<long long>(swFf),
+                         okSwitch ? "OK" : "FAIL");
+        }
+        ctrl.stop();
+        ctrl.setMaxHeight(1080);
+    }
+
     // Prefetch second video, wait for prefetch to settle, then play it.
     yt.prefetchStream(QStringLiteral("jNQXAC9IVRw"), 1080);
     {
@@ -431,7 +505,7 @@ bool playbackBenchSelfTest()
         waitLoop.exec();
     }
     const bool ok2 = runVideo(QStringLiteral("jNQXAC9IVRw"), "prefetched");
-    return ok1 && ok2;
+    return ok1 && okSwitch && ok2;
 }
 
 } // namespace sabr

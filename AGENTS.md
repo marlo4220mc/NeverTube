@@ -3064,3 +3064,36 @@ accumulated frames.
   opening a video).
 - `PlayerContainer` (previously in an anonymous namespace) lives in `watch_page.cpp` at global scope
   only so it can be referenced from `WatchPage` (member `m_playerContainer`).
+
+## Playback latency, prefetch, and SABR/UMP streaming
+
+- **Transport lanes (`src/yt_innertube.cpp`)**: `Ipv4Https` caches IPv4 DNS
+  resolutions (5 min TTL) and reuses HTTP/1.1 keep-alive TLS sockets (with
+  incremental chunked completion detection and 1-shot retry on stale peer
+  close). `Innertube` separates `m_http` (player), `m_browseHttp`
+  (home/search/radio/next/downloader), `m_prefetchHttp` (isolated background
+  prefetch), and `m_hedgeHttp` (750 ms hedged `IOS` fallback if `VISIONOS`
+  stalls).
+- **Prefetch isolation & `consumed` cache semantics**: `Innertube::prefetchPlayer`
+  never touches `m_videoId`/`m_flightVideoId`/`m_hlsInFlight`. `HlsCacheEntry`
+  tracks `fetchedAtMs` and `consumed`: `playIndex()` consumes unused prefetches
+  (<=15 min) without `forceRefresh` and marks them `consumed=true` (preserving
+  the per-request URL budget protection against 403s); `switchQuality()` passes
+  `allowConsumed=true` to reuse the active video's formats/master; recovery
+  (`reloadCurrent()`) always passes `forceRefresh=true`.
+- **Prefetch triggers**: `PlayerController` prefetches the next playable queue
+  item 3.5 s after entering `playing`; `VideoListView` emits `videoHovered`
+  after a 250 ms debounce (wired in `MainWindow` with a 60 s per-id cooldown).
+- **SABR/UMP engine (`src/sabr/`)**: enabled by default (`NEVERTUBE_SABR=0`
+  disables it and forces classic HLS/edge). Uses zero-dependency C++17 protobuf
+  wire encoding (`proto_wire.*`), incremental UMP framing (`ump_parser.*`),
+  `SabrSession` served as local fMP4 HLS via `HlsServer` (`/sabr/<id>/...`) for
+  both `MpvBackend` and `FfmpegBackend`, `rn=1` pre-buffering during prefetch,
+  and a 128 MiB LRU disk segment cache (`SabrMediaCache`, cleared by
+  `MainWindow::resetAppData()`). Live streams, `Vp9` profiles without
+  `video/mp4` VP9, and any SABR error/attestation fall back automatically to
+  HLS/edge (`m_sabrBlockedIds` prevents retrying SABR on recovery for that id).
+- **Offline selftests added**: `--selftest-prefetch`, `--selftest-http-framing`,
+  `--selftest-ump`, `--selftest-sabr-proto`, `--selftest-sabr-cache` (plus
+  manual network checks `--selftest-sabr-live` and `--bench-playback`).
+

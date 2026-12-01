@@ -80,6 +80,8 @@ public:
     // it in recovery after a gated session (403 mid-playback), where
     // re-resolving inside the same session does not help.
     void rotateStreamSession();
+    // Stops active SABR streaming sessions (called on PlayerController::stop).
+    void stopActiveStreams();
     // Triggers the load of the video's related ("A continuación") through
     // Innertube /next. The results arrive through relatedReady().
     void relatedVideos(const QString &videoId);
@@ -187,6 +189,7 @@ signals:
                              const QVector<VideoVariant> &variants);
     void error(const QString &message);
     void resolveError(const QString &message);
+    void streamInterrupted(const QString &videoId);
     void relatedReady(const QString &videoId, const QVector<VideoInfo> &videos);
     void radioReady(const QString &videoId, const QVector<VideoInfo> &videos);
     // Videos of a playlist or a mix (playlistVideos). Never a playlist card
@@ -260,6 +263,7 @@ private:
     QList<QPair<QString, sabr::SabrSession *>> m_sabrSessions;
     QList<PrefetchedSabr> m_prefetchedSabr;
     QHash<QString, int> m_prefetchHeights;
+    QSet<QString> m_sabrBlockedIds;
     // Last search query: distinguishes the first page (fetchSearch) from the
     // continuation (fetchSearchMore) in Yt::search.
     QString m_searchQuery;

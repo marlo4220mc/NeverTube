@@ -14,13 +14,16 @@ public:
 
     static QString defaultDirPath();
 
-    QByteArray get(const QString &videoId, int itag, int seq) const;
-    void put(const QString &videoId, int itag, int seq, const QByteArray &data);
+    QByteArray get(const QString &videoId, int itag, quint64 lmt,
+                   int seq) const;
+    void put(const QString &videoId, int itag, quint64 lmt, int seq,
+             const QByteArray &data);
     void clearAll();
     qint64 totalBytes() const;
 
 private:
-    QString filePath(const QString &videoId, int itag, int seq) const;
+    QString filePath(const QString &videoId, int itag, quint64 lmt,
+                     int seq) const;
     void enforceLimit();
 
     QString m_dir;
