@@ -1660,8 +1660,8 @@ QString Yt::buildAv1Hls(const QString &videoId,
         }
         file.close();
     }
-    if (std::rename(QFile::encodeName(tmpPath).constData(),
-                    QFile::encodeName(filePath).constData()) != 0) {
+    QFile::remove(filePath);
+    if (!QFile::rename(tmpPath, filePath)) {
         QFile::remove(tmpPath);
         return QString();
     }

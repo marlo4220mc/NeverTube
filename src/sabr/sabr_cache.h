@@ -24,10 +24,12 @@ public:
 private:
     QString filePath(const QString &videoId, int itag, quint64 lmt,
                      int seq) const;
+    qint64 scanTotalBytes() const;
     void enforceLimit();
 
     QString m_dir;
     qint64 m_maxBytes = 128LL * 1024 * 1024;
+    mutable qint64 m_cachedBytes = -1;
 };
 
 } // namespace sabr

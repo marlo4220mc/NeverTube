@@ -275,6 +275,20 @@ bool sabrCacheSelfTest()
     cache.clearAll();
     check(cache.totalBytes() == 0, "clearAll removes all cached segments");
 
+    // Non-ASCII directory path (Windows UTF-16 rename safety) + incremental
+    // totalBytes tracking across put/evict/clearAll.
+    const QString utfDir = tmp.path() + QStringLiteral("/caché_ñ");
+    SabrMediaCache utfCache(utfDir, 700);
+    utfCache.put(QStringLiteral("dQw4w9WgXcQ"), 399, 100ULL, 1, seg1);
+    QThread::msleep(20);
+    utfCache.put(QStringLiteral("dQw4w9WgXcQ"), 399, 100ULL, 2, seg2);
+    check(utfCache.totalBytes() <= 700
+              && utfCache.get(QStringLiteral("dQw4w9WgXcQ"), 399, 100ULL, 2)
+                     == seg2,
+          "UTF-8 path rename and incremental LRU cap work");
+    utfCache.clearAll();
+    check(utfCache.totalBytes() == 0, "UTF-8 cache clearAll resets totalBytes");
+
     std::fprintf(stderr, "SABR-CACHE SELFTEST %s\n", ok ? "OK" : "FAIL");
     return ok;
 }
@@ -645,7 +659,7 @@ bool functionalLiveSelfTest()
     }
     check(gotFormats, "downloader adaptiveFormats works during SABR playback");
 
-    // 3) Seek to 60s during active SABR playback.
+    // 3) Seek to 60s during active SABR playback and verify playback advances.
     ctrl.seek(60.0);
     bool seekReached = false;
     {
@@ -656,7 +670,7 @@ bool functionalLiveSelfTest()
         auto c = QObject::connect(
             &ctrl, &PlayerController::positionChanged,
             [&](double pos, double) {
-                if (pos >= 58.0) {
+                if (pos >= 60.5) {
                     seekReached = true;
                     loop.quit();
                 }
@@ -665,7 +679,7 @@ bool functionalLiveSelfTest()
         loop.exec();
         QObject::disconnect(c);
     }
-    check(seekReached, "SABR seek to 60s reached >= 58s");
+    check(seekReached, "SABR seek to 60s advanced >= 60.5s");
 
     // 4) Mini-player reparent within same top-level window preserves GL/playback.
     player->setParent(miniHost);

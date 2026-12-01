@@ -34,6 +34,7 @@
 #include <QMutexLocker>
 #include <QThread>
 
+#include <clocale>
 #include <cmath>
 #include <memory>
 
@@ -68,6 +69,7 @@ extern "C" {
 #endif
 #if defined(Q_OS_WIN)
 #include <QAudio>
+#include <QAudioDeviceInfo>
 #include <QAudioOutput>
 #endif
 
@@ -156,6 +158,7 @@ struct FfmpegBackend::Impl
     GLuint tex = 0;
     int texW = 0;
     int texH = 0;
+    qint64 texCacheKey = 0;
     bool glOk = false;
 };
 
@@ -183,6 +186,7 @@ struct Sink
     virtual ~Sink() = default;
     // Opens an interleaved stereo S16 PCM output at `rate` Hz. false → no audio.
     virtual bool open(int rate) = 0;
+    virtual int sampleRate() const { return 48000; }
     // Writes `frames` (stereo). Blocks according to the sink's pace.
     virtual void writeSamples(const int16_t *data, int frames) = 0;
     // Drop what is pending (seek): do not block.
@@ -283,6 +287,10 @@ private:
 class QAudioSink final : public Sink
 {
 public:
+    explicit QAudioSink(const std::atomic<bool> *stopFlag)
+        : m_stop(stopFlag)
+    {
+    }
     ~QAudioSink() override { close(); }
 
     bool open(int rate) override
@@ -294,13 +302,32 @@ public:
         fmt.setCodec(QStringLiteral("audio/pcm"));
         fmt.setByteOrder(QAudioFormat::LittleEndian);
         fmt.setSampleType(QAudioFormat::SignedInt);
+        const QAudioDeviceInfo dev = QAudioDeviceInfo::defaultOutputDevice();
+        if (!dev.isNull() && !dev.isFormatSupported(fmt)) {
+            const QAudioFormat near = dev.nearestFormat(fmt);
+            if (near.sampleRate() > 0) {
+                QAudioFormat cand = fmt;
+                cand.setSampleRate(near.sampleRate());
+                if (dev.isFormatSupported(cand))
+                    fmt = cand;
+            }
+            if (!dev.isFormatSupported(fmt)) {
+                QAudioFormat cand = fmt;
+                cand.setSampleRate(44100);
+                if (dev.isFormatSupported(cand))
+                    fmt = cand;
+            }
+        }
+        m_rate = fmt.sampleRate() > 0 ? fmt.sampleRate() : rate;
         m_out = std::make_unique<QAudioOutput>(fmt, nullptr);
         // ~0.8 s queue: margin so the loop does not stall with the sink's
         // pace.
-        m_out->setBufferSize(rate * 4 / 5);
+        m_out->setBufferSize(m_rate * 4 / 5);
         m_dev = m_out->start();
         return m_dev != nullptr;
     }
+
+    int sampleRate() const override { return m_rate; }
 
     void writeSamples(const int16_t *data, int frames) override
     {
@@ -312,13 +339,28 @@ public:
             m_out->state() == QAudio::StoppedState)
             return;
         const qint64 bytes = static_cast<qint64>(frames) * 4;
-        for (int i = 0; i < 4000; ++i) {
-            if (m_out->bytesFree() >= bytes)
-                break;
+        qint64 off = 0;
+        int idle = 0;
+        while (off < bytes && idle < 4000) {
+            if (m_stop && m_stop->load())
+                return;
+            if (m_out->error() != QAudio::NoError ||
+                m_out->state() == QAudio::StoppedState)
+                return;
+            const qint64 avail = m_out->bytesFree();
+            if (avail > 0 && m_dev) {
+                const qint64 chunk = std::min(avail, bytes - off);
+                const qint64 w = m_dev->write(
+                    reinterpret_cast<const char *>(data) + off, chunk);
+                if (w > 0) {
+                    off += w;
+                    idle = 0;
+                    continue;
+                }
+            }
+            ++idle;
             QThread::msleep(2);
         }
-        if (m_dev)
-            m_dev->write(reinterpret_cast<const char *>(data), bytes);
     }
 
     void flush() override
@@ -346,6 +388,8 @@ public:
         if (!m_out)
             return;
         for (int i = 0; i < 2000; ++i) {
+            if (m_stop && m_stop->load())
+                break;
             if (m_out->bytesFree() >= m_out->bufferSize())
                 break;
             QThread::msleep(5);
@@ -362,8 +406,10 @@ public:
     bool opened() const override { return m_out != nullptr; }
 
 private:
+    const std::atomic<bool> *m_stop = nullptr;
     std::unique_ptr<QAudioOutput> m_out;
     QIODevice *m_dev = nullptr;
+    int m_rate = 48000;
 };
 #else
 // No real sink (Linux without pulse-simple): there is no one to pace the write, so
@@ -391,13 +437,15 @@ public:
 };
 #endif
 
-static std::unique_ptr<Sink> makeSink()
+static std::unique_ptr<Sink> makeSink(const std::atomic<bool> *stopFlag)
 {
 #if defined(Q_OS_WIN)
-    return std::make_unique<QAudioSink>();
+    return std::make_unique<QAudioSink>(stopFlag);
 #elif defined(NEVERTUBE_HAS_PULSE)
+    Q_UNUSED(stopFlag);
     return std::make_unique<PulseSink>();
 #else
+    Q_UNUSED(stopFlag);
     return std::make_unique<NullSink>();
 #endif
 }
@@ -544,7 +592,17 @@ struct SwsState
     }
 };
 
-// Converts `f` to RGB24 into `img`. If maxW/maxH > 0 and smaller than the frame,
+// Seeks `fmt` to `us` preferring a keyframe at or before `us` (falls back to
+// any keyframe if none precedes `us`).
+static void seekFormat(AVFormatContext *fmt, int64_t us)
+{
+    if (!fmt)
+        return;
+    if (avformat_seek_file(fmt, -1, INT64_MIN, us, us, 0) < 0)
+        avformat_seek_file(fmt, -1, INT64_MIN, us, INT64_MAX, 0);
+}
+
+// Converts `f` to RGBA8888 into `img`. If maxW/maxH > 0 and smaller than the frame,
 // scales ONLY down to that size (render surface, physical px)
 // respecting the stream aspect: fewer pixels in swscale AND in the texture
 // upload (the test machine's iGPU appreciates the GPU margin when DWM
@@ -568,8 +626,8 @@ static void frameToImage(const AVFrame *f, QImage &img, SwsState &st,
         st.tw != tw || st.th != th) {
         if (st.ctx)
             sws_freeContext(st.ctx);
-        st.ctx = sws_getContext(w, h, fmt, tw, th, AV_PIX_FMT_RGB24,
-                                SWS_BILINEAR, nullptr, nullptr, nullptr);
+        st.ctx = sws_getContext(w, h, fmt, tw, th, AV_PIX_FMT_RGBA,
+                                SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
         st.w = w;
         st.h = h;
         st.tw = tw;
@@ -580,8 +638,9 @@ static void frameToImage(const AVFrame *f, QImage &img, SwsState &st,
         img = QImage();
         return;
     }
-    if (img.isNull() || img.width() != tw || img.height() != th)
-        img = QImage(tw, th, QImage::Format_RGB888);
+    if (img.isNull() || img.width() != tw || img.height() != th ||
+        !img.isDetached())
+        img = QImage(tw, th, QImage::Format_RGBA8888);
     uint8_t *dst[4] = { img.bits(), nullptr, nullptr, nullptr };
     int linesize[4] = { img.bytesPerLine(), 0, 0, 0 };
     sws_scale(st.ctx, f->data, f->linesize, 0, h, dst, linesize);
@@ -753,9 +812,11 @@ static void runLoop(FfmpegBackend::Impl *m)
                 av_find_best_stream(aFmt, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
             if (extAudioIdx >= 0)
                 ac = openDecoder(aFmt->streams[extAudioIdx]->codecpar,
-                                 hwDevice, hwType);
+                                 nullptr, AV_HWDEVICE_TYPE_NONE);
         }
-        if (!ac && aFmt) {
+        if (ac) {
+            extAudio = true;
+        } else if (aFmt) {
             avformat_close_input(&aFmt);
             aFmt = nullptr;
             NT_DEBUG("E2E ffmpeg audio externo no disponible; probando muxed\n");
@@ -765,20 +826,21 @@ static void runLoop(FfmpegBackend::Impl *m)
         muxAudioIdx =
             av_find_best_stream(vFmt, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
         if (muxAudioIdx >= 0)
-            ac = openDecoder(vFmt->streams[muxAudioIdx]->codecpar, hwDevice,
-                             hwType);
+            ac = openDecoder(vFmt->streams[muxAudioIdx]->codecpar, nullptr,
+                             AV_HWDEVICE_TYPE_NONE);
     }
 
     // Sink (real playback only; the bench decodes without sound).
     std::unique_ptr<Sink> sink;
     const bool hasAudio = ac != nullptr;
     if (hasAudio && !bench) {
-        sink = makeSink();
+        sink = makeSink(&m->stop);
         if (!sink->open(48000)) {
             NT_DEBUG("E2E ffmpeg: sin sink de audio (salida video-only)\n");
             sink.reset();
         }
     }
+    const int outRate = sink ? sink->sampleRate() : 48000;
     if (ac) {
         // The channel count is read into a local BEFORE the macro call on
         // purpose: MSVC does NOT accept a preprocessor directive inside the
@@ -797,7 +859,7 @@ static void runLoop(FfmpegBackend::Impl *m)
                  acChannels, extAudio ? "externa" : "muxed");
     }
 
-    // Resampler to stereo S16 48 kHz.
+    // Resampler to stereo S16 at the sink's sample rate.
     SwrContext *swr = nullptr;
     uint8_t *abuf = nullptr;
     int abufCap = 0;
@@ -807,7 +869,7 @@ static void runLoop(FfmpegBackend::Impl *m)
         AVChannelLayout outLayout{};
         av_channel_layout_default(&outLayout, 2);
         rc = swr_alloc_set_opts2(
-            &swr, &outLayout, AV_SAMPLE_FMT_S16, 48000, &ac->ch_layout,
+            &swr, &outLayout, AV_SAMPLE_FMT_S16, outRate, &ac->ch_layout,
             ac->sample_fmt, ac->sample_rate, 0, nullptr);
         av_channel_layout_uninit(&outLayout);
 #else
@@ -815,7 +877,7 @@ static void runLoop(FfmpegBackend::Impl *m)
             ac->channel_layout ? ac->channel_layout
                                : av_get_default_channel_layout(ac->channels);
         swr = swr_alloc_set_opts(
-            nullptr, AV_CH_LAYOUT_STEREO, AV_SAMPLE_FMT_S16, 48000, inLayout,
+            nullptr, AV_CH_LAYOUT_STEREO, AV_SAMPLE_FMT_S16, outRate, inLayout,
             ac->sample_fmt, ac->sample_rate, 0, nullptr);
         rc = swr ? 0 : -1;
 #endif
@@ -831,7 +893,12 @@ static void runLoop(FfmpegBackend::Impl *m)
         if (rc < 0 || !swr) {
             NT_DEBUG("E2E ffmpeg: init del resampler falló; sin audio\n");
             swr_free(&swr); // swr_free() also nulls the pointer
-            ac = nullptr;
+            avcodec_free_context(&ac);
+            if (extAudio && aFmt) {
+                avformat_close_input(&aFmt);
+                aFmt = nullptr;
+                extAudio = false;
+            }
         }
     }
 
@@ -869,7 +936,7 @@ static void runLoop(FfmpegBackend::Impl *m)
     bool hwdecResolved = false; // HW/SW verdict set on the first frame
 
     auto audioPos = [&]() {
-        return static_cast<double>(audioSamples) / 48000.0;
+        return static_cast<double>(audioSamples) / static_cast<double>(outRate);
     };
     auto masterClock = [&]() {
         if (ac)
@@ -901,18 +968,26 @@ static void runLoop(FfmpegBackend::Impl *m)
         pauseStartUs = wasPaused ? av_gettime_relative() : 0;
     };
 
+    double audioPrerollTarget = -1.0;
+    double videoPrerollTarget = -1.0;
+    bool needAudioClockSync = false;
+    double lastVideoPts = -1.0;
+    double lastAudioPts = -1.0;
+
     // --- initial seek (resume position) ---
     if (m->startAt > 0.0) {
         const int64_t us = static_cast<int64_t>(m->startAt * 1e6);
-        avformat_seek_file(vFmt, -1, INT64_MIN, us, INT64_MAX, 0);
-        if (aFmt)
-            avformat_seek_file(aFmt, -1, INT64_MIN, us, INT64_MAX, 0);
+        seekFormat(vFmt, us);
+        seekFormat(aFmt, us);
         if (vc)
             avcodec_flush_buffers(vc);
         if (ac)
             avcodec_flush_buffers(ac);
         if (sink)
             sink->flush();
+        audioPrerollTarget = m->startAt;
+        videoPrerollTarget = m->startAt;
+        needAudioClockSync = (ac != nullptr);
         rebaseClock(m->startAt);
         setPosition(m->startAt, true);
         NT_DEBUG("E2E ffmpeg reanuda %.1fs\n", m->startAt);
@@ -928,12 +1003,22 @@ static void runLoop(FfmpegBackend::Impl *m)
     AVPacket *pkt = av_packet_alloc();
     AVFrame *hwScratch = av_frame_alloc(); // SW copy of the HW frame (copy-back)
     SwsState swsState;
-    QImage outFrame;
+    QImage outFrames[2];
+    int outFrameIdx = 0;
 
     auto handleVideoFrame = [&](AVFrame *f, double tb) {
         const double wall = masterClock();
         const double pts =
             (f->pts == AV_NOPTS_VALUE) ? wall : static_cast<double>(f->pts) * tb;
+        if (f->pts != AV_NOPTS_VALUE)
+            lastVideoPts = pts;
+        if (!draining && videoPrerollTarget > 0.0) {
+            if (f->pts != AV_NOPTS_VALUE && pts < videoPrerollTarget - 0.05)
+                return; // fast-preroll from keyframe up to seek target
+            videoPrerollTarget = -1.0;
+            if (!ac && f->pts != AV_NOPTS_VALUE)
+                rebaseClock(pts);
+        }
         if (!draining && f->pts != AV_NOPTS_VALUE &&
             pts > wall + kFrameAheadToleranceSec)
             return; // too far in the future (the audio paces) -> drop
@@ -956,8 +1041,7 @@ static void runLoop(FfmpegBackend::Impl *m)
         // is shown (frame-driven, no burst).
         if (m->covered.load()) {
             lastVideoPtsShown = pts;
-            if (ac)
-                setPosition(audioClockBase + audioPos(), false);
+            setPosition(ac ? audioClockBase + audioPos() : pts, false);
             return;
         }
         // Phase 4: if the frame comes from a HW surface (VAAPI/DXVA2),
@@ -972,6 +1056,8 @@ static void runLoop(FfmpegBackend::Impl *m)
                 return;
             src = hwScratch;
         }
+        QImage &outFrame = outFrames[outFrameIdx];
+        outFrameIdx = 1 - outFrameIdx;
         frameToImage(src, outFrame, swsState, m->renderW.load(),
                      m->renderH.load());
         if (outFrame.isNull())
@@ -1002,9 +1088,26 @@ static void runLoop(FfmpegBackend::Impl *m)
         setPosition(ac ? audioClockBase + audioPos() : pts, false);
     };
 
-    auto handleAudioFrame = [&](AVFrame *f) {
+    auto handleAudioFrame = [&](AVFrame *f, double aTb) {
         if (!swr || !ac)
             return;
+        const double aPts = (f->pts == AV_NOPTS_VALUE)
+            ? -1.0
+            : static_cast<double>(f->pts) * aTb;
+        if (aPts >= 0.0)
+            lastAudioPts = aPts;
+        if (!draining && audioPrerollTarget > 0.0 && aPts >= 0.0 &&
+            aPts < audioPrerollTarget - 0.05)
+            return;
+        audioPrerollTarget = -1.0;
+        if (needAudioClockSync) {
+            needAudioClockSync = false;
+            if (aPts >= 0.0) {
+                audioClockBase = aPts;
+                audioSamples = 0;
+                rebaseClock(aPts);
+            }
+        }
         const int outN = swr_get_out_samples(swr, f->nb_samples);
         const int need =
             av_samples_get_buffer_size(nullptr, 2, outN, AV_SAMPLE_FMT_S16, 1);
@@ -1018,14 +1121,20 @@ static void runLoop(FfmpegBackend::Impl *m)
                         const_cast<const uint8_t **>(f->extended_data),
                         f->nb_samples);
         if (n > 0) {
-            const float gain = m->volume.load();
+            const float gain = static_cast<float>(m->volume.load());
             applyGain(reinterpret_cast<int16_t *>(abuf), n * 2, gain);
             if (sink)
                 sink->writeSamples(reinterpret_cast<int16_t *>(abuf), n);
             audioSamples += n;
             setAudioActive();
+            setPosition(audioClockBase + audioPos(), false);
         }
     };
+
+    const double audioTb = extAudio
+        ? av_q2d(aFmt->streams[extAudioIdx]->time_base)
+        : (muxAudioIdx >= 0 ? av_q2d(vFmt->streams[muxAudioIdx]->time_base)
+                            : 0.0);
 
     auto feedAudio = [&](AVPacket *p) {
         if (avcodec_send_packet(ac, p) < 0)
@@ -1033,7 +1142,7 @@ static void runLoop(FfmpegBackend::Impl *m)
         while (!m->stop.load()) {
             const int gr = avcodec_receive_frame(ac, frame);
             if (gr == 0) {
-                handleAudioFrame(frame);
+                handleAudioFrame(frame, audioTb);
                 av_frame_unref(frame);
             } else {
                 break;
@@ -1047,9 +1156,8 @@ static void runLoop(FfmpegBackend::Impl *m)
             appliedSeekTick = m->seekTick.load();
             const double sec = m->seekSec.load();
             const int64_t us = static_cast<int64_t>(sec * 1e6);
-            avformat_seek_file(vFmt, -1, INT64_MIN, us, INT64_MAX, 0);
-            if (aFmt)
-                avformat_seek_file(aFmt, -1, INT64_MIN, us, INT64_MAX, 0);
+            seekFormat(vFmt, us);
+            seekFormat(aFmt, us);
             if (vc)
                 avcodec_flush_buffers(vc);
             if (ac)
@@ -1067,8 +1175,14 @@ static void runLoop(FfmpegBackend::Impl *m)
                 sink->flush();
             vReadDone = false;
             aReadDone = false;
+            draining = false;
             audioSamples = 0;
             audioClockBase = sec;
+            audioPrerollTarget = sec;
+            videoPrerollTarget = sec;
+            needAudioClockSync = (ac != nullptr);
+            lastVideoPts = -1.0;
+            lastAudioPts = -1.0;
             rebaseClock(sec);
             setPosition(sec, true);
             emitPost(be, EvCache, 1.0, 0, 0, QString());
@@ -1098,7 +1212,11 @@ static void runLoop(FfmpegBackend::Impl *m)
         }
 
         // ---- read from the video container (video + muxed audio) ----
-        if (!vReadDone && !m->stop.load()) {
+        const bool holdVideo =
+            extAudio && !aReadDone &&
+            lastVideoPts >= 0.0 && lastAudioPts >= 0.0 &&
+            lastVideoPts > lastAudioPts + 0.10;
+        if (!vReadDone && !holdVideo && !m->stop.load()) {
             const int r = av_read_frame(vFmt, pkt);
             if (r < 0) {
                 if (r == AVERROR_EOF) {
@@ -1139,7 +1257,11 @@ static void runLoop(FfmpegBackend::Impl *m)
         }
 
         // ---- read from the external audio container ----
-        if (extAudio && !aReadDone && !m->stop.load()) {
+        const bool holdExtAudio =
+            !vReadDone &&
+            ((videoPrerollTarget > 0.0) || (lastVideoPts < 0.0) ||
+             (lastAudioPts >= 0.0 && lastAudioPts > lastVideoPts + 0.15));
+        if (extAudio && !aReadDone && !holdExtAudio && !m->stop.load()) {
             const int r = av_read_frame(aFmt, pkt);
             if (r < 0) {
                 if (r == AVERROR_EOF) {
@@ -1184,7 +1306,7 @@ static void runLoop(FfmpegBackend::Impl *m)
                 while (!m->stop.load()) {
                     const int gr = avcodec_receive_frame(ac, frame);
                     if (gr == 0) {
-                        handleAudioFrame(frame);
+                        handleAudioFrame(frame, audioTb);
                         av_frame_unref(frame);
                     } else {
                         break;
@@ -1276,20 +1398,24 @@ static void renderGLCore(FfmpegBackend::Impl *m, const QImage &img, int w,
     if (img.isNull() || img.width() <= 0 || img.height() <= 0)
         return;
 
-    // RGB888 texture (full upload only if the size changes).
+    // RGBA8888 texture (upload only when size or frame cacheKey changes).
     if (!m->tex)
         fn->glGenTextures(1, &m->tex);
     fn->glActiveTexture(GL_TEXTURE0);
     fn->glBindTexture(GL_TEXTURE_2D, m->tex);
-    fn->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    const qint64 key = img.cacheKey();
     if (m->texW != img.width() || m->texH != img.height()) {
-        fn->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, img.width(), img.height(), 0,
-                         GL_RGB, GL_UNSIGNED_BYTE, img.constBits());
+        fn->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        fn->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, img.width(), img.height(), 0,
+                         GL_RGBA, GL_UNSIGNED_BYTE, img.constBits());
         m->texW = img.width();
         m->texH = img.height();
-    } else {
+        m->texCacheKey = key;
+    } else if (m->texCacheKey != key) {
+        fn->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
         fn->glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, img.width(), img.height(),
-                            GL_RGB, GL_UNSIGNED_BYTE, img.constBits());
+                            GL_RGBA, GL_UNSIGNED_BYTE, img.constBits());
+        m->texCacheKey = key;
     }
     fn->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     fn->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -1298,7 +1424,8 @@ static void renderGLCore(FfmpegBackend::Impl *m, const QImage &img, int w,
 
     // Quad fitted to the frame aspect (letterbox: the widget is already sized
     // to the aspect by WatchPage, but 1 px roundings must not stretch).
-    const float imgA = static_cast<float>(img.width()) / img.height();
+    const float imgA =
+        static_cast<float>(img.width()) / static_cast<float>(img.height());
     const float winA = static_cast<float>(w) / static_cast<float>(h ? h : 1);
     float nx1 = -1.f, nx2 = 1.f, ny1 = -1.f, ny2 = 1.f;
     if (winA > imgA) { // franjas laterales
@@ -1336,6 +1463,16 @@ static void renderGLCore(FfmpegBackend::Impl *m, const QImage &img, int w,
     fn->glBindTexture(GL_TEXTURE_2D, 0);
 }
 
+static void stopDecodeThread(FfmpegBackend::Impl *m)
+{
+    if (m->thread.joinable()) {
+        m->stop = true;
+        m->thread.join();
+        m->thread = std::thread();
+        m->stop = false;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // FfmpegBackend
 
@@ -1343,12 +1480,13 @@ FfmpegBackend::FfmpegBackend(QObject *parent)
     : PlaybackBackend(parent)
     , m(new Impl)
 {
+    std::setlocale(LC_NUMERIC, "C");
     m->owner = this;
 }
 
 FfmpegBackend::~FfmpegBackend()
 {
-    shutdown();
+    stopDecodeThread(m);
     delete m;
 }
 
@@ -1361,6 +1499,7 @@ void FfmpegBackend::destroyRenderContext()
                                                                         &m->tex);
         m->tex = 0;
         m->texW = m->texH = 0;
+        m->texCacheKey = 0;
     }
     delete m->vao;
     m->vao = nullptr;
@@ -1373,12 +1512,7 @@ void FfmpegBackend::destroyRenderContext()
 
 void FfmpegBackend::shutdown()
 {
-    if (m->thread.joinable()) {
-        m->stop = true;
-        m->thread.join();
-        m->thread = std::thread();
-        m->stop = false;
-    }
+    stopDecodeThread(m);
 }
 
 bool FfmpegBackend::isValid() const { return true; }
@@ -1411,12 +1545,8 @@ void FfmpegBackend::setVideoOccluded(bool occluded)
 bool FfmpegBackend::playUrl(const QString &url, double startAt,
                             const QString &audioUrl)
 {
-    if (m->thread.joinable()) {
-        m->stop = true;
-        m->thread.join();
-        m->thread = std::thread();
-        m->stop = false;
-    }
+    stopDecodeThread(m);
+    std::setlocale(LC_NUMERIC, "C");
     m->url = url;
     m->audioUrl = audioUrl;
     m->startAt = std::max(0.0, startAt);
@@ -1505,15 +1635,11 @@ void FfmpegBackend::probeAudioState(qint64 *tracks, qint64 *audioTracks,
     if (tracks)
         *tracks = -1;
     if (audioTracks)
-        *audioTracks = -1;
+        *audioTracks = m ? (m->readSnap().audioActive ? 1 : 0) : -1;
     if (selectedAudio)
         *selectedAudio = -1;
     if (format)
         format->clear();
-    if (tracks)
-        *tracks = -1;
-    if (audioTracks)
-        *audioTracks = m ? (m->readSnap().audioActive ? 1 : 0) : -1;
 }
 
 // The FfmpegBackend has a single audio track and it is always selected:

@@ -180,6 +180,11 @@ jobs:
           # plugin. Same philosophy as the UCRT purge: do not package
           # anything with W8+ imports.
           Remove-Item dist\audio\qtaudio_wasapi.dll -Force -ErrorAction SilentlyContinue
+          # PURGE of unused Qt5Multimedia / style plugins: FfmpegBackend only
+          # uses QAudioOutput (qtaudio_windows.dll), and main.cpp forces Fusion.
+          Remove-Item dist\mediaservice -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item dist\playlistformats -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item dist\styles\qwindowsvistastyle.dll -Force -ErrorAction SilentlyContinue
 
           # PURGE of the app-local UCRT: windeployqt --compiler-runtime copies
           # next to the exe the UCRT from the SDK (ucrtbase.dll + api-ms-win-crt-*.dll)
@@ -223,7 +228,7 @@ jobs:
           # finishes but the mux fails ("ffmpeg was not found").
           Copy-Item third_party\ffmpeg-win32\bin\ffmpeg.exe dist\
           Copy-Item $exe dist\nevertube.exe
-          # OpenSSL 1.1.1 = Qt5Network TLS backend. windeployqt does NOT deploy it:
+          # OpenSSL 3.5.9 = Qt5Network TLS backend. windeployqt does NOT deploy it:
           # without these DLLs next to the exe, all HTTPS fails on the test machine with
           # "TLS initialization failed" (innertube/YouTube do not load).
           Copy-Item libssl-3.dll dist\
@@ -286,23 +291,22 @@ jobs:
               }
             }
           }
-          # The ffmpeg.exe (the vendored i686 one) is an EXE and not a DLL, but
-          # it also runs on the Win7 machine (the downloader launches it), so
-          # it goes through the same gate. The app's own exe is NOT checked
-          # here: it is built with the v142 toolset against the Win7 SDK.
-          $ff = 'dist\ffmpeg.exe'
-          if (Test-Path $ff) {
-            $imp = & $dumpbin /imports $ff
-            if ($LASTEXITCODE -ne 0) {
-              Write-Host "dumpbin falló en $ff"; exit $LASTEXITCODE }
-            foreach ($sym in $win7poison) {
-              if ($imp | Select-String -SimpleMatch $sym) {
-                Write-Host "¡ffmpeg.exe importa $sym (W8+): rompe Win7!"
-                exit 1
+          # Both dist\ffmpeg.exe (launched by the downloader) and dist\nevertube.exe
+          # itself run on Win7, so both go through the same W8+ import gate.
+          foreach ($exePath in @('dist\ffmpeg.exe', 'dist\nevertube.exe')) {
+            if (Test-Path $exePath) {
+              $imp = & $dumpbin /imports $exePath
+              if ($LASTEXITCODE -ne 0) {
+                Write-Host "dumpbin falló en $exePath"; exit $LASTEXITCODE }
+              foreach ($sym in $win7poison) {
+                if ($imp | Select-String -SimpleMatch $sym) {
+                  Write-Host "¡$exePath importa $sym (W8+): rompe Win7!"
+                  exit 1
+                }
               }
             }
           }
-          Write-Host "gate Win7 OK: ninguna DLL de dist importa símbolos W8+ ($($win7poison -join ', '))"
+          Write-Host "gate Win7 OK: ningún binario de dist importa símbolos W8+ ($($win7poison -join ', '))"
           # choco installs Inno in ProgramFiles(x86); locate ISCC.exe in either of the two
           $iscc = Get-ChildItem "$env:ProgramFiles\Inno Setup*\ISCC.exe",
             "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue |
@@ -482,7 +486,9 @@ jobs:
           # the search box's QFrame.
           $rc = Invoke-Selftest '--selftest-suggest-gestures'
           if ($rc -ne 0) { exit $rc }
-          foreach ($t in @('--selftest-prefetch', '--selftest-http-framing',
+          foreach ($t in @('--selftest-discover', '--selftest-av1hls',
+                           '--selftest-download', '--selftest-download-button',
+                           '--selftest-prefetch', '--selftest-http-framing',
                            '--selftest-ump', '--selftest-sabr-proto',
                            '--selftest-sabr-cache',
                            '--selftest-functional-offline')) {

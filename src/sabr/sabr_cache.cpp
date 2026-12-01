@@ -7,7 +7,6 @@
 #include <QStandardPaths>
 
 #include <algorithm>
-#include <cstdio>
 
 namespace sabr {
 
@@ -94,27 +93,33 @@ void SabrMediaCache::put(const QString &videoId, int itag, quint64 lmt, int seq,
         }
         f.close();
     }
-    if (std::rename(QFile::encodeName(tmp).constData(),
-                    QFile::encodeName(path).constData())
-        != 0) {
+    if (!QFile::rename(tmp, path)) {
         QFile::remove(tmp);
         return;
     }
-    enforceLimit();
+    if (m_cachedBytes < 0)
+        m_cachedBytes = scanTotalBytes();
+    else
+        m_cachedBytes += data.size();
+    if (m_cachedBytes > m_maxBytes)
+        enforceLimit();
 }
 
 void SabrMediaCache::clearAll()
 {
     QDir dir(m_dir);
-    if (!dir.exists())
+    if (!dir.exists()) {
+        m_cachedBytes = 0;
         return;
+    }
     const QFileInfoList entries =
         dir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot);
     for (const QFileInfo &fi : entries)
         QFile::remove(fi.absoluteFilePath());
+    m_cachedBytes = 0;
 }
 
-qint64 SabrMediaCache::totalBytes() const
+qint64 SabrMediaCache::scanTotalBytes() const
 {
     QDir dir(m_dir);
     if (!dir.exists())
@@ -127,20 +132,31 @@ qint64 SabrMediaCache::totalBytes() const
     return sum;
 }
 
+qint64 SabrMediaCache::totalBytes() const
+{
+    if (m_cachedBytes < 0)
+        m_cachedBytes = scanTotalBytes();
+    return m_cachedBytes;
+}
+
 void SabrMediaCache::enforceLimit()
 {
     if (m_maxBytes <= 0)
         return;
     QDir dir(m_dir);
-    if (!dir.exists())
+    if (!dir.exists()) {
+        m_cachedBytes = 0;
         return;
+    }
     QFileInfoList entries =
         dir.entryInfoList(QStringList{QStringLiteral("*.bin")}, QDir::Files);
     qint64 sum = 0;
     for (const QFileInfo &fi : entries)
         sum += fi.size();
-    if (sum <= m_maxBytes)
+    if (sum <= m_maxBytes) {
+        m_cachedBytes = sum;
         return;
+    }
 
     std::sort(entries.begin(), entries.end(),
               [](const QFileInfo &a, const QFileInfo &b) {
@@ -154,6 +170,7 @@ void SabrMediaCache::enforceLimit()
         if (QFile::remove(fi.absoluteFilePath()))
             sum -= sz;
     }
+    m_cachedBytes = sum;
 }
 
 } // namespace sabr
