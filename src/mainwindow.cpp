@@ -634,6 +634,11 @@ MainWindow::MainWindow(QWidget *parent)
             [this](const QString &key, const QString &filePath) {
         if (filePath.isEmpty())
             return;
+        m_shortsFeedMode = false;
+        m_pendingShortsFeed = false;
+        m_shortsChannelId.clear();
+        m_shortsMoreInFlight = false;
+        m_shortsAdvancePending = false;
         // The local file: the queue is replaced with it and the history is
         // NOT touched (a downloaded file is not a YouTube video).
         //
@@ -853,6 +858,15 @@ MainWindow::MainWindow(QWidget *parent)
     // applyLanguage adds what is not a binding.
     connect(m_settingsPage, &SettingsPage::languageChanged,
             this, &MainWindow::applyLanguage);
+    // The cover of the Shorts tab offers a retry when the feed could not load.
+    connect(m_watch, &WatchPage::shortsRetryRequested, this, [this]() {
+        if (!m_shortsFeedMode)
+            return;
+        m_player.setShortsLoading(true);
+        if (m_watch)
+            m_watch->setShortsStatus(nt::tr("shorts.loading"), false);
+        m_yt->shortsFeed(QString());
+    });
 
     m_pages->addWidget(m_home);
     m_pages->addWidget(m_search);
@@ -1125,10 +1139,19 @@ MainWindow::MainWindow(QWidget *parent)
                 updateMiniPlayer();
                 updateDownloadPlaybackState();
                 m_home->setCurrentVideoId(m_player.current().id);
+                if (m_shortsFeedMode)
+                    requestMoreShortsFeed();
                 // When the video changes, copy to the Home cache if needed
             });
     connect(&m_player, &PlayerController::shortsNextRequested, this,
             [this](const VideoInfo &current) {
+                if (m_shortsFeedMode) {
+                    // Shorts tab: the advance waits for the next page of the
+                    // reel sequence (or is dropped when the feed is over).
+                    m_shortsAdvancePending = true;
+                    requestMoreShortsFeed();
+                    return;
+                }
                 if (m_shortsChannelId.isEmpty()) {
                     if (!current.channelId.isEmpty())
                         m_shortsChannelId = current.channelId;
@@ -1181,6 +1204,76 @@ MainWindow::MainWindow(QWidget *parent)
                 m_shortsMoreInFlight = false;
                 m_shortsAdvancePending = false;
                 m_player.setShortsLoading(false);
+            });
+    // Shorts tab: page of the reel feed (first page or a continuation).
+    connect(m_yt, &Yt::shortsFeedReady, this,
+            [this](const QVector<VideoInfo> &videos, bool hasMore) {
+                if (!m_shortsFeedMode)
+                    return;
+                m_player.setShortsLoading(false);
+                const bool feedAlive = m_player.shortsSession()
+                                       && m_player.isActive()
+                                       && m_player.current().isShort;
+                if (!feedAlive) {
+                    if (m_currentTab != 3) {
+                        // User navigated away while the initial feed was
+                        // loading: do not start playing audio in the background.
+                        m_shortsFeedMode = false;
+                        m_player.setShortsSession(false);
+                        return;
+                    }
+                    if (videos.isEmpty()) {
+                        NT_DEBUG("E2E shorts tab feed empty\n");
+                        if (m_watch)
+                            m_watch->setShortsStatus(nt::tr("shorts.empty"),
+                                                     true);
+                        return;
+                    }
+                    NT_DEBUG("E2E shorts tab feed first page n=%d\n",
+                             int(videos.size()));
+                    m_shortsFeedDupPages = 0;
+                    m_shortsSeen.clear();
+                    for (const VideoInfo &v : videos)
+                        m_shortsSeen.insert(v.id);
+                    m_player.playQueue(videos, 0);
+                    if (m_watch) {
+                        m_watch->setShortsMode(true);
+                        m_watch->setShortsStatus(QString());
+                    }
+                    return;
+                }
+                // Continuation: append (appendVideos skips the ids already in
+                // the queue) and advance if a "Siguiente" is waiting for it.
+                QVector<VideoInfo> fresh;
+                for (const VideoInfo &v : videos) {
+                    if (!m_shortsSeen.contains(v.id)) {
+                        m_shortsSeen.insert(v.id);
+                        fresh.append(v);
+                    }
+                }
+                m_player.appendVideos(fresh);
+                const bool advance = m_shortsAdvancePending;
+                m_shortsAdvancePending = false;
+                NT_DEBUG("E2E shorts tab feed page n=%d fresh=%d more=%d\n",
+                         int(videos.size()), int(fresh.size()),
+                         hasMore ? 1 : 0);
+                if (m_watch)
+                    m_watch->setShortsStatus(QString());
+                if (fresh.isEmpty() && hasMore && m_yt->shortsFeedHasMore()
+                    && m_shortsFeedDupPages < 3) {
+                    // A continuation page can repeat already-seen Shorts: keep
+                    // asking (bounded) and preserve any pending advance.
+                    ++m_shortsFeedDupPages;
+                    m_shortsAdvancePending = advance;
+                    m_player.setShortsLoading(true);
+                    m_yt->shortsFeedMore();
+                    return;
+                }
+                m_shortsFeedDupPages = 0;
+                if (advance)
+                    m_player.next();
+                else
+                    requestMoreShortsFeed();
             });
     connect(m_yt, &Yt::channelTabVideosFinished, this,
             [this](const QString &channelId, const QString &tab,
@@ -1304,11 +1397,17 @@ bool MainWindow::handleShortcut(QKeyEvent *event)
             m_player.playPause();
         return true;
     case Qt::Key_MediaStop:
+        m_shortsFeedMode = false;
+        m_pendingShortsFeed = false;
+        m_shortsChannelId.clear();
+        m_shortsMoreInFlight = false;
+        m_shortsAdvancePending = false;
         if (m_player.isActive())
             m_player.stop();
         return true;
     case Qt::Key_MediaNext:
-        if (m_player.isActive() && m_player.hasNext())
+        if (m_player.isActive()
+            && (m_player.hasNext() || m_player.shortsCanRequestNext()))
             m_player.next();
         return true;
     case Qt::Key_MediaPrevious:
@@ -1384,7 +1483,7 @@ bool MainWindow::handleShortcut(QKeyEvent *event)
         // Next video in the queue.
         if (!m_player.isActive())
             return false;
-        if (m_player.hasNext())
+        if (m_player.hasNext() || m_player.shortsCanRequestNext())
             m_player.next();
         return true;
     case Qt::Key_P:
@@ -1399,7 +1498,34 @@ bool MainWindow::handleShortcut(QKeyEvent *event)
             return false;
         m_player.previous();
         return true;
+    case Qt::Key_PageUp:
+        if (m_pages && m_pages->currentWidget() == m_watch && m_watch
+            && m_watch->shortsMode() && !m_watch->inFullscreen()) {
+            if (!m_player.isActive())
+                return false;
+            m_player.previousTrack();
+            return true;
+        }
+        return false;
+    case Qt::Key_PageDown:
+        if (m_pages && m_pages->currentWidget() == m_watch && m_watch
+            && m_watch->shortsMode() && !m_watch->inFullscreen()) {
+            if (!m_player.isActive())
+                return false;
+            if (m_player.hasNext() || m_player.shortsCanRequestNext())
+                m_player.next();
+            return true;
+        }
+        return false;
     case Qt::Key_Up:
+        if (m_pages && m_pages->currentWidget() == m_watch && m_watch
+            && m_watch->shortsMode() && !m_watch->inFullscreen()
+            && !qobject_cast<QSlider *>(focusWidget())) {
+            if (!m_player.isActive())
+                return false;
+            m_player.previousTrack();
+            return true;
+        }
         if (!m_player.isActive())
             return false;
         // Respect volume_max (150/175/200 with boost): capping to 100 would
@@ -1410,6 +1536,15 @@ bool MainWindow::handleShortcut(QKeyEvent *event)
         updateMiniIcons();
         return true;
     case Qt::Key_Down:
+        if (m_pages && m_pages->currentWidget() == m_watch && m_watch
+            && m_watch->shortsMode() && !m_watch->inFullscreen()
+            && !qobject_cast<QSlider *>(focusWidget())) {
+            if (!m_player.isActive())
+                return false;
+            if (m_player.hasNext() || m_player.shortsCanRequestNext())
+                m_player.next();
+            return true;
+        }
         if (!m_player.isActive())
             return false;
         m_player.setVolume(qMax(m_player.volume() - 5.0, 0.0));
@@ -1477,12 +1612,18 @@ bool MainWindow::nativeEvent(const QByteArray &eventType, void *message, long *r
                 *result = 1;
                 return true;
             case APPCOMMAND_MEDIA_STOP:
+                m_shortsFeedMode = false;
+                m_pendingShortsFeed = false;
+                m_shortsChannelId.clear();
+                m_shortsMoreInFlight = false;
+                m_shortsAdvancePending = false;
                 if (m_player.isActive())
                     m_player.stop();
                 *result = 1;
                 return true;
             case APPCOMMAND_MEDIA_NEXTTRACK:
-                if (m_player.isActive() && m_player.hasNext())
+                if (m_player.isActive()
+                    && (m_player.hasNext() || m_player.shortsCanRequestNext()))
                     m_player.next();
                 *result = 1;
                 return true;
@@ -1517,11 +1658,17 @@ void MainWindow::setupSystemMedia()
             m_player.playPause();
     });
     connect(m_smc, &nt::SystemMediaControls::stopRequested, this, [this]() {
+        m_shortsFeedMode = false;
+        m_pendingShortsFeed = false;
+        m_shortsChannelId.clear();
+        m_shortsMoreInFlight = false;
+        m_shortsAdvancePending = false;
         if (m_player.isActive())
             m_player.stop();
     });
     connect(m_smc, &nt::SystemMediaControls::nextRequested, this, [this]() {
-        if (m_player.isActive() && m_player.hasNext())
+        if (m_player.isActive()
+            && (m_player.hasNext() || m_player.shortsCanRequestNext()))
             m_player.next();
     });
     connect(m_smc, &nt::SystemMediaControls::previousRequested, this, [this]() {
@@ -1567,15 +1714,19 @@ void MainWindow::setupSystemMedia()
     });
     connect(&m_player, &PlayerController::queueChanged, this, [this]() {
         if (m_smc)
-            m_smc->setCapabilities(m_player.hasNext(), m_player.previousAvailable(),
-                                   m_player.isActive() && m_player.duration() > 0);
+            m_smc->setCapabilities(
+                m_player.hasNext() || m_player.shortsCanRequestNext(),
+                m_player.previousAvailable(),
+                m_player.isActive() && m_player.duration() > 0);
     });
     connect(&m_player, &PlayerController::positionChanged, this, [this](double pos, double dur) {
         if (m_smc) {
             m_smc->setPosition(static_cast<qint64>(pos * 1000.0),
                                static_cast<qint64>(dur * 1000.0));
-            m_smc->setCapabilities(m_player.hasNext(), m_player.previousAvailable(),
-                                   m_player.isActive() && dur > 0);
+            m_smc->setCapabilities(
+                m_player.hasNext() || m_player.shortsCanRequestNext(),
+                m_player.previousAvailable(),
+                m_player.isActive() && dur > 0);
         }
     });
     connect(&m_player, &PlayerController::volumeChanged, this, [this]() {
@@ -1841,12 +1992,14 @@ void MainWindow::setupNav()
         nt::bindText(b0, "nav.home");
         QToolButton *b1 = addBtn(QStringLiteral("search"), 1);
         nt::bindText(b1, "nav.search");
-        QToolButton *b2 = addBtn(QStringLiteral("library"), 2);
-        nt::bindText(b2, "nav.library");
-        QToolButton *b3 = addBtn(QStringLiteral("downloads"), 3);
-        nt::bindText(b3, "nav.downloads");
-        QToolButton *b4 = addBtn(QStringLiteral("settings"), 4);
-        nt::bindText(b4, "nav.settings");
+        QToolButton *b2 = addBtn(QStringLiteral("shorts"), 2);
+        nt::bindText(b2, "nav.shorts");
+        QToolButton *b3 = addBtn(QStringLiteral("library"), 3);
+        nt::bindText(b3, "nav.library");
+        QToolButton *b4 = addBtn(QStringLiteral("downloads"), 4);
+        nt::bindText(b4, "nav.downloads");
+        QToolButton *b5 = addBtn(QStringLiteral("settings"), 5);
+        nt::bindText(b5, "nav.settings");
     }
     lay->addStretch(1);
 
@@ -1871,12 +2024,18 @@ void MainWindow::onNavButton(int index)
         m_currentTab = 1;
         break;
     case 2:
+        // Shorts: the player page in vertical mode, with the reel feed.
+        m_currentTab = 3;
+        m_pages->setCurrentIndex(3);
+        startShortsFeed();
+        return;
+    case 3:
         m_currentTab = 4;
         break;
-    case 3:
+    case 4:
         m_currentTab = 8;  // the downloads page
         break;
-    case 4:
+    case 5:
         m_currentTab = 5;  // settings is the LAST button of the bar
         break;
     default:
@@ -1991,7 +2150,7 @@ void MainWindow::setupMiniBar()
         updateMiniIcons();
     });
     connect(m_miniNextBtn, &QPushButton::clicked, this, [this]() {
-        if (m_player.hasNext())
+        if (m_player.hasNext() || m_player.shortsCanRequestNext())
             m_player.next();
     });
     connect(m_miniMuteBtn, &QPushButton::clicked, this, [this]() {
@@ -2000,6 +2159,11 @@ void MainWindow::setupMiniBar()
         updateMiniIcons();
     });
     connect(m_miniCloseBtn, &QPushButton::clicked, this, [this]() {
+        m_shortsFeedMode = false;
+        m_pendingShortsFeed = false;
+        m_shortsChannelId.clear();
+        m_shortsMoreInFlight = false;
+        m_shortsAdvancePending = false;
         m_player.stop();
         updateMiniPlayer();
     });
@@ -2069,6 +2233,15 @@ void MainWindow::goToPlayerPage()
     m_lastTab = m_currentTab;
     m_currentTab = 3;
     m_pages->setCurrentIndex(3);
+    // Returning from the mini bar must keep the vertical presentation if the
+    // queue is a Shorts session.
+    if (m_watch) {
+        m_watch->setShortsMode(m_player.shortsSession()
+                               && m_player.current().isShort);
+        m_watch->setShortsStatus(QString());
+    }
+    if (m_shortsFeedMode && m_player.shortsSession() && m_navButtons.value(2))
+        m_navButtons[2]->setChecked(true);
 }
 
 // Applies the mini player mode while there is embedded video (detached):
@@ -2236,7 +2409,8 @@ void MainWindow::updateMiniIcons()
         m_player.muted() ? nt::PlayerIcon::Muted : nt::PlayerIcon::Volume,
         nt::kText, 16));
     if (m_miniNextBtn) {
-        m_miniNextBtn->setEnabled(m_player.hasNext());
+        m_miniNextBtn->setEnabled(m_player.hasNext()
+                                  || m_player.shortsCanRequestNext());
         m_miniNextBtn->setIcon(
             nt::playerIcon(nt::PlayerIcon::Next, nt::kText, 16));
     }
@@ -2288,10 +2462,92 @@ void MainWindow::goSearch()
         m_navButtons[1]->setChecked(true);
 }
 
+void MainWindow::goShorts()
+{
+    if (m_navButtons.value(2)) {
+        m_navButtons[2]->setChecked(true);
+        // setChecked() programmatically does NOT emit idClicked: the same
+        // path of the button runs here.
+        onNavButton(2);
+    }
+}
+
+// Opens the Shorts tab. If the feed is already the live session (the person
+// left the tab and came back, or pressed the nav button again) it is resumed
+// as is; otherwise a Short of a channel / a normal video is replaced by the
+// reel feed. The player is STOPPED while the first page loads, so the old
+// audio does not keep playing behind the cover.
+void MainWindow::startShortsFeed()
+{
+    if (m_hwProbing) {
+        m_pendingShortsFeed = true;
+        showHwPopup();
+        return;
+    }
+    const bool resume = m_shortsFeedMode && m_player.shortsSession()
+                        && m_player.isActive();
+    if (resume) {
+        if (m_watch) {
+            m_watch->setShortsMode(true);
+            m_watch->setShortsStatus(QString());
+        }
+        requestMoreShortsFeed();
+        return;
+    }
+    if (m_shortsFeedMode && m_player.shortsSession() && !m_player.isActive()
+        && m_yt->shortsFeedInFlight()) {
+        if (m_watch) {
+            m_watch->setShortsMode(true);
+            m_watch->setShortsStatus(nt::tr("shorts.loading"), false);
+        }
+        return;
+    }
+    m_player.stop();
+    m_shortsFeedMode = true;
+    m_pendingShortsFeed = false;
+    m_shortsFeedDupPages = 0;
+    m_shortsChannelId.clear();
+    m_shortsSeen.clear();
+    m_shortsMoreInFlight = false;
+    m_shortsAdvancePending = false;
+    m_player.setShortsSession(true);
+    m_player.setShortsLoading(true);
+    if (m_watch) {
+        m_watch->setShortsMode(true);
+        m_watch->setShortsStatus(nt::tr("shorts.loading"), false);
+    }
+    NT_DEBUG("E2E shorts tab feed start\n");
+    m_yt->shortsFeed(QString());
+}
+
+// The "next videos" algorithm of the tab: while the queue has few Shorts
+// ahead, the continuation of the reel sequence is requested. The stream of the
+// immediate next one is prefetched by PlayerController on its own (it already
+// carries the playerParams of the reel).
+void MainWindow::requestMoreShortsFeed()
+{
+    if (!m_shortsFeedMode || !m_player.shortsSession())
+        return;
+    if (!m_yt->shortsFeedHasMore()) {
+        // End of the feed: "Siguiente" stops saying it is loading.
+        m_player.setShortsLoading(false);
+        return;
+    }
+    if (!m_yt->shortsFeedCanRequestMore())
+        return;
+    const int idx = m_player.index();
+    const int remaining = m_player.queue().size() - (idx + 1);
+    if (remaining > 3)
+        return;
+    m_player.setShortsLoading(true);
+    m_yt->shortsFeedMore();
+}
+
 void MainWindow::goLibrary()
 {
-    if (m_navButtons.value(2))
-        m_navButtons[2]->setChecked(true);
+    // Library is the FOURTH button (0 home, 1 search, 2 shorts, 3 library).
+    if (m_navButtons.value(3))
+        m_navButtons[3]->setChecked(true);
     m_lastTab = m_currentTab;
     m_currentTab = 4;
     m_pages->setCurrentIndex(4);
@@ -2382,6 +2638,11 @@ void MainWindow::playLocal(const QString &path)
 {
     if (path.isEmpty() || !QFileInfo::exists(path))
         return;
+    m_shortsFeedMode = false;
+    m_pendingShortsFeed = false;
+    m_shortsChannelId.clear();
+    m_shortsMoreInFlight = false;
+    m_shortsAdvancePending = false;
     VideoInfo info;
     info.id = QFileInfo(path).completeBaseName();
     info.title = info.id;
@@ -2396,13 +2657,19 @@ void MainWindow::openDownloads()
     m_pages->setCurrentIndex(m_currentTab);
     if (m_downloadsPage)
         m_downloadsPage->reload();
-    if (m_navButtons.size() > 3)
-        m_navButtons[3]->setChecked(true);
+    // Downloads is the FIFTH button (index 4).
+    if (m_navButtons.size() > 4)
+        m_navButtons[4]->setChecked(true);
 }
 
 void MainWindow::openLibrary()
 {
     goLibrary();
+}
+
+void MainWindow::openShorts()
+{
+    goShorts();
 }
 
 void MainWindow::openPlaylist(const QString &playlistId, const QString &title)
@@ -2528,13 +2795,25 @@ void MainWindow::showPreviousTab()
         m_player.savePositionNow();
         m_home->refreshDynamic();
     }
-    // Channel (2) and player (3) have no nav button: mark none.
-    if (m_currentTab == 2 || m_currentTab == 3)
+    // Channel (2) has no nav button.
+    if (m_currentTab == 2)
         return;
+    // Player (3): it is the Shorts tab's page only while the Shorts feed
+    // is alive (a normal video or channel Short keeps the previous tab button).
+    if (m_currentTab == 3) {
+        if (m_watch) {
+            m_watch->setShortsMode(m_player.shortsSession()
+                                   && m_player.current().isShort);
+        }
+        if (m_shortsFeedMode && m_player.shortsSession()
+            && m_navButtons.value(2))
+            m_navButtons[2]->setChecked(true);
+        return;
+    }
     // The pages of the bar: library (4), downloads (8) and settings (5).
-    // The SETTINGS button is the last one (index 4).
-    const int nav = m_currentTab == 4 ? 2 : m_currentTab == 8 ? 3
-                   : m_currentTab == 5 ? 4 : m_currentTab;
+    // The SETTINGS button is the last one (index 5).
+    const int nav = m_currentTab == 4 ? 3 : m_currentTab == 8 ? 4
+                   : m_currentTab == 5 ? 5 : m_currentTab;
     if (nav < m_navButtons.size())
         m_navButtons[nav]->setChecked(true);
 }
@@ -2655,6 +2934,9 @@ void MainWindow::startHwProbe()
                     const qlonglong pos = m_pendingPos;
                     m_hasPendingWatch = false;
                     openWatchAt(v, idx, pos);
+                } else if (m_pendingShortsFeed) {
+                    m_pendingShortsFeed = false;
+                    startShortsFeed();
                 }
             });
     // The notice only appears if the probe takes a while (basic PC); on a fast
@@ -2676,6 +2958,9 @@ void MainWindow::openWatch(const QVector<VideoInfo> &videos, int startIndex)
 {
     const bool shorts = startIndex >= 0 && startIndex < videos.size()
         && videos.at(startIndex).isShort;
+    // Any explicit open (a card, a channel, a link) leaves the tab's feed: its
+    // "next" follows the channel/queue, not the reel sequence.
+    m_shortsFeedMode = false;
     if (!shorts) {
         m_shortsChannelId.clear();
         m_shortsMoreInFlight = false;
@@ -2751,6 +3036,9 @@ void MainWindow::onRadioReadyDiscover(const QString &videoId,
 void MainWindow::openWatchResume(const QVector<VideoInfo> &videos,
                                  int startIndex, qlonglong startPositionMs)
 {
+    m_shortsChannelId.clear();
+    m_shortsMoreInFlight = false;
+    m_shortsAdvancePending = false;
     openWatchAt(videos, startIndex, startPositionMs);
 }
 
@@ -2764,9 +3052,17 @@ void MainWindow::openWatchAt(const QVector<VideoInfo> &videos, int startIndex,
                  startIndex, (int)videos.size());
         return;
     }
-    // Hardware probe in progress: playback not possible yet. The request (with
-    // its resume position) is queued and the notice is shown, which closes
-    // when the probe finishes, at which point the video opens.
+    // Any explicit open (card, channel, history, resume, link) leaves the
+    // Shorts tab feed so its "next" follows the opened queue/channel.
+    m_shortsFeedMode = false;
+    m_pendingShortsFeed = false;
+    const bool startingShorts = videos.at(startIndex).isShort;
+    if (!startingShorts) {
+        m_shortsChannelId.clear();
+        m_shortsMoreInFlight = false;
+        m_shortsAdvancePending = false;
+        m_player.setShortsSession(false);
+    }
     if (m_hwProbing) {
         m_pendingWatch = videos;
         m_pendingIndex = startIndex;
@@ -2774,6 +3070,12 @@ void MainWindow::openWatchAt(const QVector<VideoInfo> &videos, int startIndex,
         m_hasPendingWatch = true;
         showHwPopup();
         return;
+    }
+    // Shorts are presented vertically (the Shorts tab and the Shorts of a
+    // channel share the same surface). A normal video leaves that mode.
+    if (m_watch) {
+        m_watch->setShortsMode(startingShorts);
+        m_watch->setShortsStatus(QString());
     }
     // Stop seeding Descubre radios: on opening a video the "A continuación"
     // radio becomes the only consumer of fetchRadio() (single-flight in
@@ -2787,7 +3089,6 @@ void MainWindow::openWatchAt(const QVector<VideoInfo> &videos, int startIndex,
     m_currentTab = 3;
     m_pages->setCurrentIndex(3);
     const NextMode mode = nextMode();
-    const bool startingShorts = videos.at(startIndex).isShort;
     if (mode == NextMode::Radio && !m_openingPlaylist && !startingShorts) {
         // Radio mode: open with only the clicked video and generate the queue
         // of the RDAMVM mix for "A continuación". An explicit click from
@@ -2862,6 +3163,7 @@ void MainWindow::playVideo(const QString &url)
     const QString id = !videoId.isEmpty() ? videoId : Yt::videoIdFromUrl(url);
     if (id.isEmpty())
         return;
+    m_shortsFeedMode = false;
     VideoInfo v;
     v.id = id;
     v.isShort = url.contains(QLatin1String("/shorts/"), Qt::CaseInsensitive);
@@ -3095,4 +3397,124 @@ void MainWindow::onUpdateInstallRequested(const QString &installerPath)
                             QStringList() << QStringLiteral("/NORESTART"),
                             QDir::tempPath());
     QTimer::singleShot(0, this, []() { qApp->quit(); });
+}
+
+bool MainWindow::shortsTabSelfTest()
+{
+    bool ok = true;
+    const auto check = [&ok](bool cond, const char *what) {
+        std::fprintf(stderr, "  SHORTS-TAB %s: %s\n", cond ? "OK" : "FAIL",
+                     what);
+        if (!cond)
+            ok = false;
+    };
+
+    // 1. Every nav sprite for "shorts" exists in Qt resources and loads.
+    for (const char *state : {"inactive", "disabled", "circular"}) {
+        const QString path =
+            QStringLiteral(":/nav/shorts_%1.png").arg(QLatin1String(state));
+        const QPixmap pm(path);
+        check(QFile::exists(path) && !pm.isNull(),
+              qPrintable(QStringLiteral("sprite base %1").arg(path)));
+    }
+    for (const nt::AccentOption &opt : nt::accentOptions()) {
+        for (const char *state : {"active", "hover", "pressed"}) {
+            const QString path = QStringLiteral(":/nav/shorts_%1_%2.png")
+                                     .arg(QLatin1String(state), opt.suffix);
+            const QPixmap pm(path);
+            check(QFile::exists(path) && !pm.isNull(),
+                  qPrintable(QStringLiteral("sprite acento %1").arg(path)));
+        }
+    }
+
+    // 2. Real MainWindow bottom bar order and page mapping.
+    MainWindow window;
+    window.resize(1280, 800);
+    window.show();
+    QCoreApplication::processEvents();
+
+    const QStringList expectedKeys = {
+        QStringLiteral("home"),     QStringLiteral("search"),
+        QStringLiteral("shorts"),   QStringLiteral("library"),
+        QStringLiteral("downloads"), QStringLiteral("settings"),
+    };
+    QStringList actualKeys;
+    for (QToolButton *b : window.m_navButtons)
+        actualKeys << b->property("navKey").toString();
+    check(actualKeys == expectedKeys,
+          "barra inferior tiene 6 botones con Shorts tras Buscar");
+    check(window.m_navButtons.size() == 6
+              && !window.m_navButtons[2]->text().isEmpty()
+              && !window.m_navButtons[2]->icon().isNull(),
+          "boton Shorts tiene texto e icono");
+
+    window.openLibrary();
+    check(window.m_pages->currentIndex() == 4
+              && window.m_navButtons[3]->isChecked(),
+          "Biblioteca sigue en pagina 4 y boton 3");
+    window.openDownloads();
+    check(window.m_pages->currentIndex() == 8
+              && window.m_navButtons[4]->isChecked(),
+          "Descargas sigue en pagina 8 y boton 4");
+
+    // 3. WatchPage Shorts mode, loading/retry cover, and session reset.
+    WatchPage *watch = window.m_watch;
+    check(watch != nullptr, "WatchPage existe");
+    if (watch) {
+        window.m_pages->setCurrentWidget(watch);
+        QCoreApplication::processEvents();
+        QWidget *body = watch->findChild<QWidget *>(QStringLiteral("watchBody"));
+        QWidget *busy = watch->findChild<QWidget *>(QStringLiteral("shortsBusy"));
+        QPushButton *retry =
+            busy ? busy->findChild<QPushButton *>(QStringLiteral("accentBtn"))
+                 : nullptr;
+        check(body != nullptr && busy != nullptr && retry != nullptr,
+              "controles de Shorts existen en WatchPage");
+        check(!watch->shortsMode(), "WatchPage inicia fuera de modo Shorts");
+        check(body && body->isVisible(),
+              "cuerpo normal visible antes de entrar a Shorts");
+
+        watch->setShortsMode(true);
+        QCoreApplication::processEvents();
+        check(watch->shortsMode() && body && !body->isVisible(),
+              "modo Shorts oculta el cuerpo normal");
+
+        watch->setShortsStatus(nt::tr("shorts.loading"), false);
+        QCoreApplication::processEvents();
+        check(busy && busy->isVisible() && retry && !retry->isVisible(),
+              "portada de carga oculta el boton Reintentar");
+
+        watch->setShortsStatus(nt::tr("shorts.empty"), true);
+        QCoreApplication::processEvents();
+        check(busy && busy->isVisible() && retry && retry->isVisible(),
+              "portada de error muestra el boton Reintentar");
+
+        bool retried = false;
+        QObject::connect(watch, &WatchPage::shortsRetryRequested,
+                         [&retried]() { retried = true; });
+        if (retry)
+            retry->click();
+        check(retried, "pulsar Reintentar emite shortsRetryRequested");
+
+        watch->setShortsStatus(QString());
+        check(busy && !busy->isVisible(), "limpiar estado oculta la portada");
+
+        watch->setShortsMode(false);
+        QCoreApplication::processEvents();
+        check(!watch->shortsMode() && body && body->isVisible(),
+              "salir de modo Shorts restaura el cuerpo normal");
+    }
+
+    // 4. PlayerController::stop() clears Shorts session/loading state.
+    window.m_player.setShortsSession(true);
+    window.m_player.setShortsLoading(true);
+    check(window.m_player.shortsCanRequestNext(),
+          "sesion Shorts cargando habilita siguiente");
+    window.m_player.stop();
+    check(!window.m_player.shortsSession()
+              && !window.m_player.shortsCanRequestNext(),
+          "stop() limpia la sesion Shorts");
+
+    std::fprintf(stderr, "SHORTS-TAB SELFTEST %s\n", ok ? "OK" : "FAIL");
+    return ok;
 }

@@ -55,6 +55,8 @@ public:
     void playVideo(const QString &url);
     void openChannel(const QString &channelId);
     void openLibrary();
+    // Opens the "Shorts" tab.
+    void openShorts();
     // Opens the "Descargas" tab.
     void openDownloads();
     // Plays a local file (a download), the same path as the button of the
@@ -95,6 +97,9 @@ public:
                        bool audioOnly = false);
     void openPlaylist(const QString &playlistId, const QString &title);
 
+    // Offline UI/nav regression test for the Shorts tab (--selftest-shorts-tab).
+    static bool shortsTabSelfTest();
+
 protected:
     void keyPressEvent(QKeyEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -107,8 +112,15 @@ private slots:
     void openWatch(const QVector<VideoInfo> &videos, int startIndex);
     void openWatchResume(const QVector<VideoInfo> &videos, int startIndex,
                          qlonglong startPositionMs);
+    // Starts (or resumes) the Shorts tab feed and asks for its next page when
+    // the queue is running short.
+    void startShortsFeed();
+    void requestMoreShortsFeed();
     void goHome();
     void goSearch();
+    // Shorts tab of the bottom bar: opens the reel feed (the vertical feed of
+    // YouTube's Shorts tab) on the player page.
+    void goShorts();
     void goLibrary();
     void showPreviousTab();
     void openHistory();
@@ -239,6 +251,12 @@ private:
     QString m_searchUrlId;
     QString m_preferredPlaylistVideoId;
     bool m_openingPlaylist = false;
+    // The Shorts TAB is playing the reel feed (reel/reel_watch_sequence):
+    // "next" pulls the next page of that feed instead of the channel's Shorts
+    // tab. A Short opened from a channel/direct link keeps it false.
+    bool m_shortsFeedMode = false;
+    bool m_pendingShortsFeed = false;
+    int m_shortsFeedDupPages = 0;
     QString m_shortsChannelId;
     bool m_shortsMoreInFlight = false;
     bool m_shortsAdvancePending = false;

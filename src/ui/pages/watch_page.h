@@ -62,6 +62,20 @@ public:
     void attachPlayer();
     bool playerDetached() const { return m_playerDetached; }
 
+    // Shorts (vertical) presentation of this page: the video area fills the
+    // whole page height (mpv centers the vertical video with black side
+    // bands), the description/queue are hidden and the Shorts chrome appears
+    // over the video (channel/title/views + like/dislike + up/down). It is
+    // the playback surface of the bottom bar's Shorts tab and of any Short
+    // opened from a channel.
+    void setShortsMode(bool on);
+    bool shortsMode() const { return m_shortsMode; }
+    bool inFullscreen() const { return m_inFullscreen; }
+    // Black cover with `text` while the Shorts feed loads or fails. Empty
+    // text hides it and leaves only the vertical player. `allowRetry` shows
+    // the retry button (only on error/empty, never while loading).
+    void setShortsStatus(const QString &text, bool allowRetry = false);
+
 signals:
     // The user wants to download the video that is on screen.
     // The user chose in the menu of the download: the height (0 = the best
@@ -74,6 +88,9 @@ signals:
     void channelRequested(const QString &channelId, const QString &name);
     void playlistRequested(const QString &playlistId, const QString &preferredVideoId = QString());
     void fullscreenToggled(bool on);
+    // The Shorts tab could not load the feed and the person pressed the
+    // retry of the cover.
+    void shortsRetryRequested();
 
 private slots:
     void onCurrentChanged();
@@ -137,6 +154,11 @@ public slots:
 private:
     void updateQueue();
     void updateInfo();
+    // Paints the Shorts chrome with the current Short (channel, title, views,
+    // like state) and hides it outside Shorts/fullscreen.
+    void updateShortsInfo();
+    // Places the Shorts chrome over the player area (the scroll can move it).
+    void positionShortsChrome();
     // Meta line (views · date) alone, without re-requesting the channel avatar.
     void updateMeta();
     // Writes the gear's tooltip: the active resolution if it is known, the plain
@@ -189,6 +211,8 @@ private:
     bool isControlClick(const QObject *watched) const;
 
     bool eventFilter(QObject *watched, QEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
 
     Yt *m_yt;
     PlayerController *m_player;
@@ -324,6 +348,25 @@ private:
     // A control in the box is pressed: the auto-hide timer must not
     // make the bar disappear mid-gesture.
     bool m_ctrlPressed = false;
+
+    // --- Shorts chrome (vertical playback) -------------------------------
+    bool m_shortsMode = false;
+    bool m_shortsStatusVisible = false;
+    bool m_shortsStatusAllowRetry = false;
+    // Current text of the cover (restored after leaving fullscreen).
+    QString m_shortsStatusText;
+    QWidget *m_shortsInfo = nullptr;
+    QPushButton *m_shortsChannelBtn = nullptr;
+    QLabel *m_shortsTitle = nullptr;
+    QLabel *m_shortsMeta = nullptr;
+    QWidget *m_shortsSide = nullptr;
+    QPushButton *m_shortsPrevBtn = nullptr;
+    QPushButton *m_shortsNextBtn = nullptr;
+    QPushButton *m_shortsLikeBtn = nullptr;
+    QPushButton *m_shortsDislikeBtn = nullptr;
+    QWidget *m_shortsBusy = nullptr;
+    QLabel *m_shortsBusyText = nullptr;
+    QPushButton *m_shortsRetryBtn = nullptr;
 
     QVector<VideoInfo> m_queue;
     int m_queueStart = -1;

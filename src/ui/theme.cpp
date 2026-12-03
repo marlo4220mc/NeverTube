@@ -409,6 +409,33 @@ QFrame#descFade {
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
                                 stop:0 rgba(24,24,24,0), stop:1 #181818);
 }
+/* Shorts (vertical playback) chrome over the video: the info block at the
+   bottom left and the action column on the right. Both must read over ANY
+   frame, so the info is a dark translucent card and the column buttons are
+   opaque pills. */
+QWidget#shortsInfo {
+    background: rgba(15, 15, 15, 200);
+    border: 1px solid @BORDER@;
+    border-radius: 12px;
+}
+QPushButton#shortsChannel {
+    background: transparent; border: none; border-radius: 6px;
+    text-align: left; padding: 0; color: @TEXT@;
+    font-weight: 700; font-size: 13px;
+}
+QPushButton#shortsChannel:hover { color: @ACCENT@; }
+QLabel#shortsTitle { color: @TEXT@; font-size: 13px; background: transparent; }
+QLabel#shortsMeta { color: @METATEXT@; font-size: 11px; background: transparent; }
+QPushButton#shortsSideBtn {
+    background: #1F1F1F; border: 1px solid @BORDER@; border-radius: 22px;
+}
+QPushButton#shortsSideBtn:hover { background: #2C2C2C; }
+QPushButton#shortsSideBtn:disabled { background: #161616; border-color: #1F1F1F; }
+QPushButton#shortsSideBtn[active="true"] { border-color: @ACCENT@; }
+/* Loading/error cover of the Shorts tab: truly black, over the player. */
+QWidget#shortsBusy { background: #000000; }
+QLabel#shortsBusyText { color: @METATEXT@; font-size: 14px; }
+
 /* Title of the "A continuacion" block and counter to its right. */
 QLabel#queueTitle { font-weight: 600; font-size: 13px; color: @TEXT@; }
 QLabel#queueCount {

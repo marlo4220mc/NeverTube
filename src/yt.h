@@ -58,6 +58,15 @@ public:
     void channelTabVideos(const QString &channelId, const QString &tab,
                           int limit = 100, int offset = 0);
     void channelShortsMore(const QString &channelId);
+    // Shorts feed for the bottom bar's Shorts tab (reel_watch_sequence). With a
+    // seed the sequence follows that Short; without it, the general feed. The
+    // page arrives through shortsFeedReady(); more() asks for the continuation
+    // and the UI appends it to the same queue.
+    void shortsFeed(const QString &seedVideoId = QString());
+    void shortsFeedMore();
+    bool shortsFeedHasMore() const;
+    bool shortsFeedInFlight() const;
+    bool shortsFeedCanRequestMore() const;
     bool channelShortsHasMore(const QString &channelId) const;
     bool channelShortsCanRequestMore(const QString &channelId) const;
     void channelInfo(const QString &channelId);
@@ -164,6 +173,8 @@ signals:
     void channelTabVideosFinished(const QString &channelId, const QString &tab,
                                   const QVector<VideoInfo> &videos,
                                   bool hasMore);
+    // Page of the Shorts feed (the Shorts tab and its continuations).
+    void shortsFeedReady(const QVector<VideoInfo> &videos, bool hasMore);
     void channelInfoReady(const ChannelInfo &channel);
     void shortsSourceReady(const VideoInfo &video);
     // /next could not describe the Short (unavailable, network): the channel

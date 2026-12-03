@@ -552,6 +552,10 @@ void applyArgs(MainWindow &window, const QStringList &args)
             QTimer::singleShot(600, &window, [&window, path]() {
                 window.playLocal(path);
             });
+        } else if (arg == QLatin1String("--shorts")) {
+            QTimer::singleShot(500, &window, [&window]() {
+                window.openShorts();
+            });
         } else if (arg == QLatin1String("--downloads")) {
             QTimer::singleShot(500, &window, [&window]() {
                 window.openDownloads();
@@ -895,6 +899,18 @@ int main(int argc, char *argv[])
 
     if (args.contains(QLatin1String("--selftest-shorts-session")))
         return shortsSessionSelfTest() ? 0 : 1;
+
+    if (args.contains(QLatin1String("--selftest-shorts-feed"))) {
+        // Offline: sequenceParams of the reel feed, its parser and the
+        // continuation gate are pure functions of the request/response.
+        return Innertube::shortsFeedSelfTest() ? 0 : 1;
+    }
+
+    if (args.contains(QLatin1String("--selftest-shorts-tab"))) {
+        // Offline: nav sprites, 6-button bottom bar order, WatchPage Shorts
+        // mode/cover and PlayerController session cleanup.
+        return MainWindow::shortsTabSelfTest() ? 0 : 1;
+    }
 
     if (args.contains(QLatin1String("--selftest-variants"))) {
         // Offline: the variants of a video (height, codec and real size) are

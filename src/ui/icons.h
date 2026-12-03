@@ -34,6 +34,8 @@ enum class Icon {
     ListAdd,
     QueueList,
     Back,
+    ArrowUp,
+    ArrowDown,
     WatchLater,
 };
 

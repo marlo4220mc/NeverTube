@@ -284,6 +284,8 @@ void PlayerController::playLocalFile(const QString &path, const VideoInfo &info,
     // A local file is not written to the history: the caller (the downloads
     // table) keeps its position.
     m_isLocalFile = true;
+    m_shortsSession = false;
+    m_shortsLoading = false;
     m_indexStartMs.clear();
     if (startPositionMs > 0)
         m_indexStartMs.insert(0, startPositionMs);
@@ -498,8 +500,11 @@ void PlayerController::scheduleNextPrefetch()
     const QString nextId = m_queue.at(nextIdx).id;
     if (nextId.size() != 11 || nextId == m_lastPrefetchedNextId)
         return;
-    if (!m_prefetchTimer->isActive())
-        m_prefetchTimer->start();
+    // Shorts are short and users swipe quickly: prefetch the next Short right
+    // after playback starts instead of waiting 3.5 s.
+    const int delayMs = m_shortsSession ? 400 : 3500;
+    if (!m_prefetchTimer->isActive() || m_prefetchTimer->interval() != delayMs)
+        m_prefetchTimer->start(delayMs);
 }
 
 void PlayerController::setPhase(const QString &phase)
@@ -928,6 +933,8 @@ void PlayerController::stop()
     m_player->stop();
     m_index = -1;
     m_queue.clear();
+    m_shortsSession = false;
+    m_shortsLoading = false;
     m_seekBack = 0.0;
     setPhase(QStringLiteral("stopped"));
     emit currentChanged();

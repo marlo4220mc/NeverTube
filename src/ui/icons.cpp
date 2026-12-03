@@ -472,6 +472,27 @@ QIcon icon(Icon kind, const QColor &color, int size)
     case Icon::Back:
         paintArrow(p, r, false);
         break;
+    case Icon::ArrowUp:
+    case Icon::ArrowDown: {
+        const bool up = (kind == Icon::ArrowUp);
+        const qreal cx = r.center().x();
+        const qreal top = r.top() + r.height() * 0.18;
+        const qreal bot = r.bottom() - r.height() * 0.18;
+        const qreal tip = up ? top : bot;
+        const qreal wing = up ? (top + r.height() * 0.28)
+                              : (bot - r.height() * 0.28);
+        const qreal dx = r.width() * 0.26;
+        p.setPen(QPen(color, size * 0.11, Qt::SolidLine, Qt::RoundCap,
+                      Qt::RoundJoin));
+        p.setBrush(Qt::NoBrush);
+        p.drawLine(QPointF(cx, top), QPointF(cx, bot));
+        p.drawPolyline(QPolygonF({
+            QPointF(cx - dx, wing),
+            QPointF(cx, tip),
+            QPointF(cx + dx, wing),
+        }));
+        break;
+    }
     default:
         break;
     }

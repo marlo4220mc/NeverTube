@@ -33,6 +33,7 @@
 #include "debug.h"
 
 #include "i18n.h"
+#include "sabr/proto_wire.h"
 #include "sabr/sabr_session.h"
 
 // El tamaño de la MAYOR miniatura: es el que dice si el video es vertical
@@ -60,6 +61,10 @@ const char kNextEndpoint[] =
     "/youtubei/v1/next?prettyPrint=false";
 const char kBrowseEndpoint[] =
     "/youtubei/v1/browse?prettyPrint=false";
+// Shorts feed of the Shorts tab (reel sequence). Verified with the WEB client:
+// 200 with entries[] + continuationEndpoint; no API key, no auth.
+const char kReelEndpoint[] =
+    "/youtubei/v1/reel/reel_watch_sequence?prettyPrint=false";
 const char kSearchEndpoint[] =
     "/youtubei/v1/search?prettyPrint=false";
 // Search suggestions (type-ahead of the field).
@@ -1043,6 +1048,7 @@ Innertube::Innertube(QObject *parent)
     , m_browseHttp(new Ipv4Https(this))
     , m_prefetchHttp(new Ipv4Https(this))
     , m_hedgeHttp(new Ipv4Https(this))
+    , m_reelHttp(new Ipv4Https(this))
     , m_hedgeTimer(new QTimer(this))
 {
     m_hedgeTimer->setSingleShot(true);
@@ -1058,6 +1064,7 @@ Innertube::~Innertube()
     m_http->abort();
     m_browseHttp->abort();
     m_prefetchHttp->abort();
+    m_reelHttp->abort();
 }
 
 bool Innertube::isBusy() const
@@ -1077,6 +1084,7 @@ void Innertube::seedVisitorData(const QString &visitorData, qint64 expiresAt)
     m_browseHttp->setVisitorId(visitorData);
     m_prefetchHttp->setVisitorId(visitorData);
     m_hedgeHttp->setVisitorId(visitorData);
+    m_reelHttp->setVisitorId(visitorData);
     NT_DEBUG("E2E innertube visitorData persistida ida=%d\n",
              visitorData.size());
 }
@@ -1101,6 +1109,11 @@ void Innertube::rotateSession()
     m_browseHttp->setVisitorId(QString());
     m_prefetchHttp->setVisitorId(QString());
     m_hedgeHttp->setVisitorId(QString());
+    m_reelHttp->setVisitorId(QString());
+    m_reelHttp->abort();
+    m_reelContinuation.clear();
+    m_reelInFlight = false;
+    m_reelPending = false;
     m_prefetchHttp->abort();
     m_prefetchInFlight = false;
     m_prefetchVideoId.clear();
@@ -1868,6 +1881,7 @@ void Innertube::fetchVisitorData()
         m_browseHttp->setVisitorId(m_visitorData);
         m_prefetchHttp->setVisitorId(m_visitorData);
         m_hedgeHttp->setVisitorId(m_visitorData);
+        m_reelHttp->setVisitorId(m_visitorData);
         NT_DEBUG("E2E innertube visitorData sw.js_data len=%d\n",
                  visitorData.size());
         emit visitorDataReady(m_visitorData, m_visitorExpiresAt);
@@ -1893,6 +1907,7 @@ void Innertube::useFallbackVisitorData()
     m_browseHttp->setVisitorId(m_visitorData);
     m_prefetchHttp->setVisitorId(m_visitorData);
     m_hedgeHttp->setVisitorId(m_visitorData);
+    m_reelHttp->setVisitorId(m_visitorData);
     // Mark as "fresh in this session" on the fallback too: it keeps the Home
     // from retrying sw.js_data on every reload while the endpoint is down
     // (the fixed fallback is already usable).
@@ -1938,6 +1953,12 @@ void Innertube::dispatchPending()
     if (m_chInfoPending) {
         m_chInfoPending = false;
         requestChannelInfo();
+    }
+    if (m_reelPending) {
+        // The Shorts tab asked for a page before there was a fresh
+        // visitorData: the request goes out now with the new one.
+        m_reelPending = false;
+        requestShortsFeed();
     }
     // Channel tabs pending on visitorData: relaunch the ones that were
     // waiting (there can be several: the UI requests videos/shorts/live at
@@ -3221,6 +3242,323 @@ void Innertube::handleChannelTab(const QString &channelId, const QString &tab,
              tab.toUtf8().constData(), videos.size(),
              continuation.isEmpty() ? 0 : 1);
     emit channelTabReady(channelId, tab, videos, !continuation.isEmpty());
+}
+
+// ---------------------------------------------------------------------------
+// Shorts feed of the Shorts tab: POST /youtubei/v1/reel/reel_watch_sequence.
+//
+// Exactly ONE of two string fields announces what is being asked, the same
+// XOR the Android client asserts (audg.b(): sequenceParams XOR continuation):
+//   - `sequenceParams`: the seed of a NEW sequence. Seedless (the tab opens
+//     cold) it is just feature 2 = 25 ("UBk="); seeded (the Short being
+//     watched) it is the ReelSequence blob with that id.
+//   - `continuation`: the token of the previous response, sent VERBATIM (the
+//     server already percent-encodes it; re-encoding %3D -> %253D is a 400).
+// Verified against YouTube: 200 with entries[] + a continuation.
+
+QString Innertube::shortsSequenceParams(const QString &seedVideoId)
+{
+    sabr::ProtoWriter w;
+    if (!seedVideoId.isEmpty()) {
+        w.writeString(1, seedVideoId);          // 0A 0B <id>
+        sabr::ProtoWriter feature;
+        feature.writeInt32(3, 5);               // 18 05
+        w.writeMessage(5, feature.take());      // 2A 02 18 05
+    }
+    w.writeInt32(10, 25);                       // 50 19
+    const QByteArray b64 = w.take().toBase64();
+    // The field is a URL-encoded string in the JSON body ("=" -> %3D), the
+    // same shape the web player sends.
+    return QString::fromLatin1(QUrl::toPercentEncoding(QString::fromLatin1(b64)));
+}
+
+QJsonObject Innertube::reelSequenceBody(const QJsonObject &client,
+                                        const QString &seedVideoId,
+                                        const QString &continuation)
+{
+    QJsonObject body{
+        {QStringLiteral("context"),
+         QJsonObject{{QStringLiteral("client"), client}}}};
+    if (continuation.isEmpty()) {
+        // New sequence: the seed (or the seedless general feed) goes in
+        // `sequenceParams` (proto field 4).
+        body.insert(QStringLiteral("sequenceParams"),
+                    shortsSequenceParams(seedVideoId));
+    } else {
+        // Same sequence, next page: the token goes verbatim in
+        // `continuation` (proto field 3). Never both, never re-encoded.
+        body.insert(QStringLiteral("continuation"), continuation);
+    }
+    return body;
+}
+
+QVector<VideoInfo> Innertube::parseShortsFeedPage(const QJsonObject &root,
+                                                  QString *continuation)
+{
+    QVector<VideoInfo> out;
+    if (continuation)
+        continuation->clear();
+    const QJsonArray entries = root.value(QStringLiteral("entries")).toArray();
+    for (const QJsonValue &val : entries) {
+        const QJsonObject command =
+            val.toObject().value(QStringLiteral("command")).toObject();
+        const QJsonObject reel =
+            command.value(QStringLiteral("reelWatchEndpoint")).toObject();
+        const QString id = reel.value(QStringLiteral("videoId")).toString();
+        if (id.size() != 11)
+            continue;
+        VideoInfo v;
+        v.id = id;
+        v.isShort = true;
+        v.playerParams = reel.value(QStringLiteral("playerParams")).toString();
+        const QJsonArray thumbs = reel.value(QStringLiteral("thumbnail"))
+                                      .toObject()
+                                      .value(QStringLiteral("thumbnails"))
+                                      .toArray();
+        if (!thumbs.isEmpty()) {
+            v.thumbnailUrl = thumbs.last()
+                                 .toObject()
+                                 .value(QStringLiteral("url"))
+                                 .toString();
+            setThumbSize(v, thumbs);
+        }
+        // Only the first entry of a page brings the prefetched player
+        // response (videoDetails): its metadata is free.
+        const QJsonObject details =
+            reel.value(QStringLiteral("unserializedPrefetchData"))
+                .toObject()
+                .value(QStringLiteral("playerResponse"))
+                .toObject()
+                .value(QStringLiteral("videoDetails"))
+                .toObject();
+        if (!details.isEmpty()) {
+            v.title = details.value(QStringLiteral("title")).toString();
+            v.channel = details.value(QStringLiteral("author")).toString();
+            v.channelId = details.value(QStringLiteral("channelId")).toString();
+            v.durationSeconds = details.value(QStringLiteral("lengthSeconds"))
+                                    .toString()
+                                    .toInt();
+        }
+        // The reel is vertical BY DEFINITION: never let a missing/odd
+        // thumbnail size unmark it (the queue filter depends on isShort).
+        v.isShort = true;
+        out.append(v);
+    }
+    const QJsonObject cont =
+        root.value(QStringLiteral("continuationEndpoint"))
+            .toObject()
+            .value(QStringLiteral("continuationCommand"))
+            .toObject();
+    if (continuation)
+        *continuation = cont.value(QStringLiteral("token")).toString();
+    return out;
+}
+
+bool Innertube::canContinueShortsFeed() const
+{
+    return !m_reelContinuation.isEmpty() && !m_reelInFlight && !m_reelPending;
+}
+
+void Innertube::fetchShortsFeed(const QString &seedVideoId)
+{
+    if (m_reelInFlight) {
+        // A new feed replaces the one in flight: its late response must not
+        // be delivered as the new page.
+        m_reelHttp->abort();
+        m_reelInFlight = false;
+    }
+    m_reelContinuation.clear();
+    m_reelSeed = seedVideoId;
+    m_reelVisitorRetried = false;
+    m_reelEmptyPages = 0;
+    m_reelPending = false;
+    NT_DEBUG("E2E innertube shortsFeed start seed=%s\n",
+             seedVideoId.toUtf8().constData());
+    if (!hasFreshVisitor()) {
+        m_reelPending = true;
+        fetchVisitorData();
+        return;
+    }
+    requestShortsFeed();
+}
+
+void Innertube::fetchShortsFeedMore()
+{
+    if (!canContinueShortsFeed()) {
+        NT_DEBUG("E2E innertube shortsFeed more ignorada\n");
+        return;
+    }
+    if (!hasFreshVisitor()) {
+        m_reelPending = true;
+        fetchVisitorData();
+        return;
+    }
+    requestShortsFeed();
+}
+
+void Innertube::requestShortsFeed()
+{
+    m_reelInFlight = true;
+    NT_DEBUG("E2E innertube shortsFeed POST cont=%d\n",
+             m_reelContinuation.isEmpty() ? 0 : 1);
+    m_reelHttp->setResult([this](int status, const QByteArray &body) {
+        NT_DEBUG("E2E innertube shortsFeed HTTP status=%d size=%d\n", status,
+                 body.size());
+        handleShortsFeed(status == 200, body);
+    });
+    m_reelHttp->setError([this](const QString &reason) {
+        NT_DEBUG("E2E innertube shortsFeed HTTP err: %s\n",
+                 reason.toUtf8().constData());
+        handleShortsFeed(false, QByteArray());
+    });
+    m_reelHttp->setTimeoutMs(kPlayerTimeoutMs);
+    m_reelHttp->setVisitorId(m_visitorData);
+
+    const QJsonObject body =
+        reelSequenceBody(webClientContext(m_visitorData, m_hl), m_reelSeed,
+                         m_reelContinuation);
+    const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
+    m_reelHttp->post(kReelEndpoint, json, kChromeUA, kWebClientId,
+                     kWebClientVersion, nullptr, nullptr, nullptr);
+}
+
+void Innertube::handleShortsFeed(bool ok, const QByteArray &body)
+{
+    m_reelInFlight = false;
+    QVector<VideoInfo> videos;
+    QString continuation;
+    if (ok) {
+        QJsonObject root;
+        if (parseJsonObject(body, &root))
+            videos = parseShortsFeedPage(root, &continuation);
+    }
+    // A page with no entries but with a token is a gap, not the end: follow
+    // it a bounded number of times so the tab does not open empty.
+    if (videos.isEmpty() && !continuation.isEmpty()
+        && m_reelEmptyPages < kReelEmptyPages) {
+        ++m_reelEmptyPages;
+        m_reelContinuation = continuation;
+        requestShortsFeed();
+        return;
+    }
+    if (videos.isEmpty() && continuation.isEmpty() && !ok
+        && !m_reelVisitorRetried) {
+        // First failure: retry ONCE with a fresh visitorData (the persisted
+        // one may be gated). Keep m_reelContinuation intact so a failed
+        // continuation retries the same page instead of restarting from seed.
+        m_reelVisitorRetried = true;
+        m_reelPending = true;
+        fetchVisitorData();
+        return;
+    }
+    m_reelEmptyPages = 0;
+    m_reelContinuation = continuation;
+    NT_DEBUG("E2E innertube shortsFeed ok=%d videos=%d more=%d\n", ok ? 1 : 0,
+             videos.size(), continuation.isEmpty() ? 0 : 1);
+    emit shortsFeedReady(videos, !continuation.isEmpty());
+}
+
+bool Innertube::shortsFeedSelfTest()
+{
+    bool ok = true;
+    const auto check = [&ok](bool cond, const char *what) {
+        std::printf("  SHORTS-FEED %s: %s\n", cond ? "OK" : "FAIL", what);
+        ok = ok && cond;
+    };
+    // The two sequenceParams verified against YouTube (base64+URL-encoded).
+    check(shortsSequenceParams(QStringLiteral("K1hX54cdhA8"))
+              == QLatin1String("CgtLMWhYNTRjZGhBOCoCGAVQGQ%3D%3D"),
+          "params de una semilla");
+    check(shortsSequenceParams(QString()) == QLatin1String("UBk%3D"),
+          "params del feed general");
+    // Wire shape of the POST body: exactly one of the two fields, as the
+    // Android client asserts (audg.b(): sequenceParams XOR continuation).
+    const QJsonObject wireClient{
+        {QStringLiteral("clientName"), QStringLiteral("WEB")}};
+    const QJsonObject seedBody = reelSequenceBody(
+        wireClient, QStringLiteral("K1hX54cdhA8"), QString());
+    check(seedBody.contains(QStringLiteral("sequenceParams"))
+              && !seedBody.contains(QStringLiteral("continuation"))
+              && seedBody.value(QStringLiteral("sequenceParams")).toString()
+                     == QLatin1String("CgtLMWhYNTRjZGhBOCoCGAVQGQ%3D%3D"),
+          "sin continuacion va sequenceParams con la semilla");
+    const QJsonObject coldBody =
+        reelSequenceBody(wireClient, QString(), QString());
+    check(coldBody.value(QStringLiteral("sequenceParams")).toString()
+              == QLatin1String("UBk%3D")
+              && !coldBody.contains(QStringLiteral("continuation")),
+          "feed general sin semilla va sequenceParams UBk%3D");
+    const QJsonObject moreBody = reelSequenceBody(
+        wireClient, QStringLiteral("K1hX54cdhA8"), QStringLiteral("TOKEN%3D"));
+    check(!moreBody.contains(QStringLiteral("sequenceParams"))
+              && moreBody.value(QStringLiteral("continuation")).toString()
+                     == QLatin1String("TOKEN%3D"),
+          "con continuacion va continuation verbatim (XOR)");
+
+    const QByteArray json = R"({
+      "entries": [
+        {"command": {"reelWatchEndpoint": {
+          "videoId": "jak5R2EEeYs",
+          "playerParams": "PP1",
+          "thumbnail": {"thumbnails": [{"url": "https://i.ytimg.com/vi/jak5R2EEeYs/frame0.jpg", "width": 1080, "height": 1920}]},
+          "unserializedPrefetchData": {"playerResponse": {"videoDetails": {
+            "title": "Titulo", "author": "Canal", "channelId": "UC123", "lengthSeconds": "42"}}}
+        }}},
+        {"command": {"reelWatchEndpoint": {"videoId": "LQ47xBkneVY", "playerParams": "PP2"}}},
+        {"command": {"reelWatchEndpoint": {"videoId": "corto"}}}
+      ],
+      "continuationEndpoint": {"continuationCommand": {"token": "TOKEN"}}
+    })";
+    QJsonObject root;
+    check(parseJsonObject(json, &root), "json de la pagina");
+    QString cont;
+    const QVector<VideoInfo> page = parseShortsFeedPage(root, &cont);
+    check(page.size() == 2, "solo entradas con id de 11");
+    check(page.size() == 2 && page[0].id == QLatin1String("jak5R2EEeYs")
+              && page[0].isShort
+              && page[0].playerParams == QLatin1String("PP1")
+              && page[0].title == QLatin1String("Titulo")
+              && page[0].channelId == QLatin1String("UC123")
+              && page[0].durationSeconds == 42
+              && page[0].thumbWidth == 1080 && page[0].thumbHeight == 1920,
+          "primera entrada con prefetch y miniatura");
+    check(page.size() == 2 && page[1].id == QLatin1String("LQ47xBkneVY")
+              && page[1].isShort && page[1].title.isEmpty(),
+          "entrada sin prefetch conserva el id");
+    check(cont == QLatin1String("TOKEN"), "token de continuacion");
+    QJsonObject emptyRoot;
+    parseShortsFeedPage(emptyRoot, &cont);
+    check(cont.isEmpty(), "sin continuacion no hay mas");
+
+    Innertube tube;
+    check(!tube.canContinueShortsFeed(), "sin token no se continua");
+    check(!tube.shortsFeedInFlight(), "en reposo no esta en vuelo");
+    tube.m_reelContinuation = QStringLiteral("T");
+    check(tube.canContinueShortsFeed(), "con token se continua");
+    tube.m_reelInFlight = true;
+    check(tube.shortsFeedInFlight(), "en vuelo se reporta activo");
+    check(!tube.canContinueShortsFeed(), "en vuelo no se duplica");
+    tube.m_reelInFlight = false;
+    tube.m_reelPending = true;
+    check(tube.shortsFeedInFlight(), "esperando visitorData se reporta activo");
+    check(!tube.canContinueShortsFeed(),
+          "esperando visitorData no se duplica");
+    // A failed continuation retries once with fresh visitorData WITHOUT
+    // losing its continuation token; a second failure clears it.
+    tube.m_reelPending = false;
+    tube.m_visitorInFlight = true; // keeps fetchVisitorData() offline
+    tube.m_reelContinuation = QStringLiteral("CONT_1");
+    tube.m_reelVisitorRetried = false;
+    tube.handleShortsFeed(false, QByteArray());
+    check(tube.m_reelContinuation == QLatin1String("CONT_1")
+              && tube.m_reelVisitorRetried && tube.m_reelPending,
+          "fallo de continuacion conserva el token para reintentar");
+    tube.m_reelPending = false;
+    tube.handleShortsFeed(false, QByteArray());
+    check(tube.m_reelContinuation.isEmpty(),
+          "segundo fallo limpia el token de continuacion");
+    std::printf("SHORTS-FEED SELFTEST %s\n", ok ? "OK" : "FAIL");
+    return ok;
 }
 
 void Innertube::fetchVideoDetail(const QString &videoId)

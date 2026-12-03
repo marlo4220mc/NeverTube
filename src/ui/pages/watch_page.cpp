@@ -166,6 +166,23 @@ public:
         updateMaxHeight();
     }
 
+    // Shorts (vertical playback): the area takes the WHOLE page height and
+    // its width, instead of the aspect/560 px cap. mpv keeps the video's
+    // aspect inside it, so a 9:16 reel comes out centered with black side
+    // bands and a landscape window still uses its full height.
+    void setFillHeight(bool on)
+    {
+        if (m_fillHeight == on)
+            return;
+        m_fillHeight = on;
+        if (on) {
+            setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+            m_player->setSizePolicy(QSizePolicy::Expanding,
+                                    QSizePolicy::Expanding);
+        }
+        updateMaxHeight();
+    }
+
     // Video-only fullscreen: the absolute height cap does NOT apply (or
     // the video would stay at 560 px with the screen full of black); only the
     // aspect cap rules, which was the original behavior.
@@ -190,6 +207,15 @@ protected:
 private:
     void updateMaxHeight()
     {
+        if (m_fillHeight) {
+            // No height of its own: the page's layout gives it all the
+            // viewport (Shorts).
+            if (minimumHeight() != 0)
+                setMinimumHeight(0);
+            if (maximumHeight() != QWIDGETSIZE_MAX)
+                setMaximumHeight(QWIDGETSIZE_MAX);
+            return;
+        }
         if (m_aspect <= 0.0)
             return;
         // The video keeps its ratio and also never exceeds the absolute
@@ -230,6 +256,8 @@ private:
     double m_aspect = 0.0;
     // Fullscreen (video only): disables the kMaxPlayerHeight cap.
     bool m_fullscreen = false;
+    // Shorts: the area fills the page (see setFillHeight).
+    bool m_fillHeight = false;
 };
 
 // --- Overlay sliders (seek and volume), hand-painted -------------
@@ -1156,6 +1184,118 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
     m_bottomSpacer->show();
     top->addWidget(m_bottomSpacer);
 
+    // --- Shorts chrome (vertical playback) -------------------------------
+    // Children of the PAGE (not of the player container): they float over
+    // the video but only their own area takes mouse events, so clicking the
+    // rest of the video keeps toggling play/pause. positionShortsChrome()
+    // keeps them over the player when the layout/scroll moves it.
+    m_shortsInfo = new QWidget(this);
+    m_shortsInfo->setObjectName(QStringLiteral("shortsInfo"));
+    m_shortsInfo->setAttribute(Qt::WA_StyledBackground, true);
+    auto *siLay = new QVBoxLayout(m_shortsInfo);
+    siLay->setContentsMargins(14, 10, 14, 10);
+    siLay->setSpacing(4);
+    m_shortsChannelBtn = new QPushButton(m_shortsInfo);
+    m_shortsChannelBtn->setObjectName(QStringLiteral("shortsChannel"));
+    m_shortsChannelBtn->setCursor(Qt::PointingHandCursor);
+    m_shortsChannelBtn->setFlat(true);
+    m_shortsChannelBtn->setFocusPolicy(Qt::NoFocus);
+    m_shortsChannelBtn->setIcon(nt::icon(nt::Icon::User, nt::kMuted, 16));
+    m_shortsChannelBtn->setIconSize(QSize(16, 16));
+    siLay->addWidget(m_shortsChannelBtn);
+    m_shortsTitle = new QLabel(m_shortsInfo);
+    m_shortsTitle->setObjectName(QStringLiteral("shortsTitle"));
+    m_shortsTitle->setWordWrap(true);
+    m_shortsTitle->setMaximumHeight(46);
+    siLay->addWidget(m_shortsTitle);
+    m_shortsMeta = new QLabel(m_shortsInfo);
+    m_shortsMeta->setObjectName(QStringLiteral("shortsMeta"));
+    siLay->addWidget(m_shortsMeta);
+    m_shortsInfo->hide();
+
+    m_shortsSide = new QWidget(this);
+    auto *sideLay = new QVBoxLayout(m_shortsSide);
+    sideLay->setContentsMargins(0, 0, 0, 0);
+    sideLay->setSpacing(10);
+    auto makeSideBtn = [this, sideLay](const QIcon &icon,
+                                       const char *tooltipKey) {
+        auto *b = new QPushButton(m_shortsSide);
+        b->setObjectName(QStringLiteral("shortsSideBtn"));
+        b->setFixedSize(44, 44);
+        b->setIconSize(QSize(22, 22));
+        b->setIcon(icon);
+        b->setCursor(Qt::PointingHandCursor);
+        b->setFocusPolicy(Qt::NoFocus);
+        nt::bindTooltip(b, tooltipKey);
+        nt::bindAccessibleName(b, tooltipKey);
+        sideLay->addWidget(b);
+        return b;
+    };
+    m_shortsPrevBtn = makeSideBtn(nt::icon(nt::Icon::ArrowUp, nt::kText, 22),
+                                  "shorts.previous");
+    m_shortsNextBtn = makeSideBtn(nt::icon(nt::Icon::ArrowDown, nt::kText, 22),
+                                  "shorts.next");
+    m_shortsLikeBtn = makeSideBtn(nt::icon(nt::Icon::Thumb, nt::kMuted, 22),
+                                  "watch.like");
+    m_shortsDislikeBtn = makeSideBtn(nt::icon(nt::Icon::ThumbDown, nt::kMuted, 22),
+                                     "watch.dislike");
+    m_shortsSide->hide();
+
+    // Cover of the feed (loading / error): black, over the player area, with
+    // the message and a retry button that only appears when there is an error.
+    m_shortsBusy = new QWidget(this);
+    m_shortsBusy->setObjectName(QStringLiteral("shortsBusy"));
+    m_shortsBusy->setAttribute(Qt::WA_StyledBackground, true);
+    auto *busyLay = new QVBoxLayout(m_shortsBusy);
+    busyLay->setContentsMargins(32, 32, 32, 32);
+    busyLay->setSpacing(14);
+    busyLay->addStretch(1);
+    m_shortsBusyText = new QLabel(m_shortsBusy);
+    m_shortsBusyText->setObjectName(QStringLiteral("shortsBusyText"));
+    m_shortsBusyText->setAlignment(Qt::AlignCenter);
+    m_shortsBusyText->setWordWrap(true);
+    busyLay->addWidget(m_shortsBusyText);
+    auto *retry = new QPushButton(m_shortsBusy);
+    retry->setObjectName(QStringLiteral("accentBtn"));
+    retry->setCursor(Qt::PointingHandCursor);
+    nt::bindText(retry, "shorts.retry");
+    retry->setMaximumWidth(180);
+    busyLay->addWidget(retry, 0, Qt::AlignHCenter);
+    m_shortsRetryBtn = retry;
+    busyLay->addStretch(2);
+    m_shortsBusy->hide();
+
+    connect(m_shortsPrevBtn, &QPushButton::clicked, this,
+            [this]() { m_player->previousTrack(); });
+    connect(m_shortsNextBtn, &QPushButton::clicked, this,
+            [this]() { m_player->next(); });
+    connect(m_shortsChannelBtn, &QPushButton::clicked, this, [this]() {
+        const VideoInfo v = m_player->current();
+        if (!v.channelId.isEmpty())
+            emit channelRequested(v.channelId, v.channel);
+    });
+    connect(m_shortsLikeBtn, &QPushButton::clicked, this, [this]() {
+        const VideoInfo v = m_player->current();
+        if (v.id.isEmpty())
+            return;
+        m_favs->toggle(v.id);
+        m_liked = m_favs->isFavorite(v.id);
+        if (m_liked)
+            m_disliked = false;
+        updateActionButtons();
+    });
+    connect(m_shortsDislikeBtn, &QPushButton::clicked, this, [this]() {
+        const VideoInfo v = m_player->current();
+        if (v.id.isEmpty())
+            return;
+        m_disliked = !m_disliked;
+        if (m_disliked)
+            m_liked = false;
+        updateActionButtons();
+    });
+    connect(retry, &QPushButton::clicked, this,
+            &WatchPage::shortsRetryRequested);
+
     // Player "Back": a floating link over the video that ONLY appears
     // with the mouse. It lives inside the overlay page (gl, transparent
     // OverlayHost), so it shares the same 2.5 s cycle as the controls
@@ -1348,6 +1488,8 @@ void WatchPage::attachPlayer()
     m_overlay->setGeometry(m_playerWidget->rect());
     m_overlay->show();
     m_playerDetached = false;
+    if (m_shortsMode)
+        positionShortsChrome();
     NT_DEBUG("E2E player attach\n");
 }
 
@@ -1369,6 +1511,8 @@ void WatchPage::onCurrentChanged()
     }
     if (!m_player->isActive()) {
         m_title->setText(nt::tr("watch.playing"));
+        if (m_shortsMode)
+            updateShortsInfo();
         return;
     }
     // Page with a single scroll (YouTube style): on changing video it
@@ -1404,12 +1548,16 @@ void WatchPage::onCurrentChanged()
     m_fetchingDetail = true;
     m_description.clear();
     m_meta->setText(nt::tr("watch.loadingDetails"));
+    if (m_shortsMode)
+        updateShortsInfo();
 }
 
 void WatchPage::onQueueChanged()
 {
     m_queue = m_player->queue();
     updateQueue();
+    if (m_shortsMode)
+        updateShortsInfo();
 }
 
 void WatchPage::updateQueue()
@@ -1429,7 +1577,11 @@ void WatchPage::updateQueue()
     // Seeding: only Suggestions auto-fills the queue when few items are left.
     // Radio is generated by an explicit click from outside "A continuación"
     // (search, home, channel) and does NOT auto-reload when exhausted.
-    if (mode == NextMode::Suggestions && remaining <= 5 && !cur.id.isEmpty()
+    // In a Shorts session "A continuación" is the reel sequence (the tab's
+    // feed or the channel's Shorts tab): the related-videos seeding would
+    // inject horizontal videos in the middle of the vertical queue.
+    if (mode == NextMode::Suggestions && !m_player->shortsSession()
+        && remaining <= 5 && !cur.id.isEmpty()
         && cur.id != m_relatedVideoId) {
         m_relatedVideoId = cur.id;
         NT_DEBUG("E2E nextUp seed mode=suggestions id=%s remaining=%d\n",
@@ -1453,6 +1605,164 @@ void WatchPage::updateQueue()
         m_nextUpList->setFixedHeight(qMax(1, m_queue.size()) * rowH);
     if (m_bottomWidget)
         m_bottomWidget->setVisible(!m_queue.isEmpty() && !m_inFullscreen);
+}
+
+// --- Shorts (vertical playback) --------------------------------------------
+
+void WatchPage::setShortsMode(bool on)
+{
+    if (m_shortsMode != on) {
+        m_shortsMode = on;
+        if (m_playerContainer)
+            m_playerContainer->setFillHeight(on);
+        // The description/queue leave the page: the only content is the
+        // player, which then gets the whole viewport height.
+        const bool body = !on && !m_inFullscreen;
+        if (m_midRow)
+            m_midRow->setVisible(body);
+        if (m_watchBody)
+            m_watchBody->setVisible(body);
+        if (m_bottomWidget)
+            m_bottomWidget->setVisible(body && !m_queue.isEmpty());
+        if (m_bottomSpacer)
+            m_bottomSpacer->setVisible(body);
+        if (m_topScroll) {
+            m_topScroll->setVerticalScrollBarPolicy(
+                on ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
+            if (on)
+                m_topScroll->verticalScrollBar()->setValue(0);
+        }
+        if (!on && m_shortsBusy)
+            m_shortsBusy->hide();
+    }
+    updateShortsInfo();
+    positionShortsChrome();
+    NT_DEBUG("E2E shorts mode=%d\n", on ? 1 : 0);
+}
+
+void WatchPage::setShortsStatus(const QString &text, bool allowRetry)
+{
+    m_shortsStatusText = text;
+    m_shortsStatusVisible = !text.isEmpty();
+    m_shortsStatusAllowRetry = m_shortsStatusVisible && allowRetry;
+    if (m_shortsBusyText)
+        m_shortsBusyText->setText(text);
+    if (m_shortsRetryBtn)
+        m_shortsRetryBtn->setVisible(m_shortsStatusAllowRetry);
+    if (m_shortsBusy) {
+        const bool show = m_shortsMode && !m_inFullscreen
+                          && m_shortsStatusVisible;
+        m_shortsBusy->setVisible(show);
+        if (show) {
+            positionShortsChrome();
+            m_shortsBusy->raise();
+        }
+    }
+    updateShortsInfo();
+}
+
+void WatchPage::updateShortsInfo()
+{
+    if (!m_shortsInfo || !m_shortsSide)
+        return;
+    const bool on = m_shortsMode && !m_inFullscreen
+                    && !m_shortsStatusVisible && m_player->isActive()
+                    && m_player->shortsSession();
+    m_shortsSide->setVisible(on);
+    if (!on) {
+        m_shortsInfo->hide();
+        return;
+    }
+    const VideoInfo v = m_player->current();
+    QStringList meta;
+    if (v.viewCount > 0)
+        meta << viewsLabel(v.viewCount);
+    if (!v.publishedAt.isEmpty()) {
+        const QString p = publishedLabel(v.publishedAt);
+        if (!p.isEmpty())
+            meta << p;
+    }
+    const bool hasAnyInfo = !v.channel.isEmpty() || !v.title.isEmpty()
+                            || !meta.isEmpty();
+    m_shortsInfo->setVisible(hasAnyInfo);
+    if (hasAnyInfo) {
+        const QPixmap avatarPm = !m_channelAvatarKey.isEmpty()
+            ? m_thumbs->pixmap(m_channelAvatarKey)
+            : QPixmap();
+        m_shortsChannelBtn->setIcon(
+            !avatarPm.isNull()
+                ? QIcon(nt::circularAvatar(avatarPm, 20))
+                : nt::icon(nt::Icon::User, nt::kMuted, 16));
+        m_shortsChannelBtn->setIconSize(QSize(20, 20));
+        const QString chName = v.channel.isEmpty() ? nt::tr("shorts.channel")
+                                                   : v.channel;
+        const int areaW = m_playerContainer ? m_playerContainer->width() : width();
+        const int margin = qMax(12, qMin(24, areaW / 40));
+        const int maxInfoW = qMax(160, areaW - 44 - 3 * margin);
+        const int infoW = qMin(maxInfoW, qMin(460, qMax(240, areaW / 3)));
+        const int maxChW = qMax(120, infoW - 56);
+        m_shortsChannelBtn->setText(
+            m_shortsChannelBtn->fontMetrics().elidedText(
+                chName, Qt::ElideRight, maxChW));
+        m_shortsChannelBtn->setVisible(!v.channel.isEmpty());
+        m_shortsTitle->setText(v.title);
+        m_shortsTitle->setVisible(!v.title.isEmpty());
+        m_shortsMeta->setText(meta.join(nt::tr("fmt.metaSep")));
+        m_shortsMeta->setVisible(!meta.isEmpty());
+    }
+    auto paint = [](QPushButton *b, nt::Icon icon, bool active) {
+        b->setIcon(nt::icon(icon, active ? QColor(nt::accentHex()) : nt::kMuted,
+                            22));
+        b->setProperty("active", active);
+        b->style()->unpolish(b);
+        b->style()->polish(b);
+        b->update();
+    };
+    paint(m_shortsLikeBtn, nt::Icon::Thumb, m_liked);
+    paint(m_shortsDislikeBtn, nt::Icon::ThumbDown, m_disliked);
+    const bool canPrev = m_player->hasPrevious();
+    const bool canNext = m_player->hasNext() || m_player->shortsCanRequestNext();
+    m_shortsPrevBtn->setEnabled(canPrev);
+    m_shortsPrevBtn->setIcon(
+        nt::icon(nt::Icon::ArrowUp, canPrev ? nt::kText : nt::kDisabled, 22));
+    // "Next" always works while the feed can bring more pages, even at the
+    // last queued Short: PlayerController::next() asks for the next one.
+    m_shortsNextBtn->setEnabled(canNext);
+    m_shortsNextBtn->setIcon(
+        nt::icon(nt::Icon::ArrowDown, canNext ? nt::kText : nt::kDisabled, 22));
+    positionShortsChrome();
+}
+
+void WatchPage::positionShortsChrome()
+{
+    if (!m_shortsMode || !m_playerContainer)
+        return;
+    const QRect area(m_playerContainer->mapTo(this, QPoint(0, 0)),
+                     m_playerContainer->size());
+    if (area.width() <= 0 || area.height() <= 0)
+        return;
+    const int margin = qMax(12, qMin(24, area.width() / 40));
+    const int maxInfoW = qMax(160, area.width() - 44 - 3 * margin);
+    const int infoW = qMin(maxInfoW, qMin(460, qMax(240, area.width() / 3)));
+    int infoH = m_shortsInfo->heightForWidth(infoW);
+    if (infoH <= 0)
+        infoH = m_shortsInfo->sizeHint().height();
+    infoH = qBound(48, infoH, qMax(48, area.height() - 96));
+    const int infoY = qMax(area.y() + margin, area.bottom() - infoH - 76);
+    // Above the control bar (which sits at the bottom of the video).
+    m_shortsInfo->setGeometry(area.x() + margin, infoY, infoW, infoH);
+    const int sideH = m_shortsSide->sizeHint().height();
+    m_shortsSide->setGeometry(area.right() - 44 - margin,
+                              area.center().y() - sideH / 2, 44, sideH);
+    if (m_shortsBusy) {
+        m_shortsBusy->setGeometry(area);
+        if (m_shortsBusy->isVisible())
+            m_shortsBusy->raise();
+    }
+    if (m_shortsInfo->isVisible())
+        m_shortsInfo->raise();
+    if (m_shortsSide->isVisible())
+        m_shortsSide->raise();
 }
 
 void WatchPage::onRelatedReady(const QString &videoId,
@@ -1541,6 +1851,8 @@ void WatchPage::retranslate()
             ? QString()
             : nt::tr("common.videos").arg(m_queue.size()));
     refreshQualityTooltip();
+    if (m_shortsMode)
+        updateShortsInfo();
 }
 
 void WatchPage::updateChannelRow()
@@ -1617,6 +1929,8 @@ void WatchPage::updateActionButtons()
     paint(m_starBtn, m_isStarred ? m_starFilledIcon : m_starIcon, m_isStarred);
     paint(m_watchLaterBtn, m_watchLaterIcon, m_watchLaterMarked);
     paint(m_playlistBtn, m_playlistIcon, false);
+    if (m_shortsMode)
+        updateShortsInfo();
 }
 
 void WatchPage::showQueueRowMenu(int index, const VideoInfo &video,
@@ -1718,8 +2032,17 @@ void WatchPage::onChannelInfo(const ChannelInfo &channel)
     const VideoInfo v = m_player->current();
     if (channel.id != v.channelId)
         return;
-    if (!channel.name.isEmpty())
+    if (!channel.name.isEmpty()) {
         m_channelBtn->setText(channel.name);
+        if (v.channel.isEmpty()) {
+            VideoInfo d;
+            d.id = v.id;
+            d.channel = channel.name;
+            m_player->applyCurrentDetail(d);
+        }
+        if (m_shortsMode)
+            updateShortsInfo();
+    }
     m_channelAvatarKey = QStringLiteral("ch_%1").arg(channel.id);
     if (!channel.avatarUrl.isEmpty()) {
         m_channelAvatarUrl = channel.avatarUrl;
@@ -1734,8 +2057,13 @@ void WatchPage::onAvatarReady(const QString &key)
     if (key != m_channelAvatarKey)
         return;
     const QPixmap pm = m_thumbs->pixmap(key);
-    if (!pm.isNull())
+    if (!pm.isNull()) {
         m_channelBtn->setIcon(avatarWithGap(nt::circularAvatar(pm, 40), 40, 3));
+        if (m_shortsChannelBtn) {
+            m_shortsChannelBtn->setIcon(nt::circularAvatar(pm, 20));
+            m_shortsChannelBtn->setIconSize(QSize(20, 20));
+        }
+    }
 }
 
 // The backend already knows the real duration of the media (mpv's or the
@@ -1831,6 +2159,8 @@ void WatchPage::onDetailReady(const VideoInfo &video, const QString &desc,
     // id, views, date) via applyCurrentDetail: the list is repainted so that
     // the playing video's row already shows the three fields.
     updateQueue();
+    if (m_shortsMode)
+        updateShortsInfo();
     // The /next videoMetadataRenderer does NOT bring duration. Since the upsert is
     // INSERT OR REPLACE, storing it as is would set duration=0 and erase the
     // real duration already cached by onDurationKnown(). "Continuar viendo" filters
@@ -1868,6 +2198,8 @@ void WatchPage::onCurrentDetailReady(const QString &videoId,
     if (!title.isEmpty()) {
         m_player->renameCurrent(videoId, title);
         m_title->setText(title);
+        if (m_shortsMode)
+            updateShortsInfo();
     }
     if (!description.isEmpty())
         applyDescription(description);
@@ -2361,6 +2693,10 @@ void WatchPage::enterFullscreen()
     // The space at the end goes to the player (hidden = it takes nothing).
     if (m_bottomSpacer)
         m_bottomSpacer->hide();
+    if (m_shortsBusy)
+        m_shortsBusy->hide();
+    if (m_shortsMode)
+        updateShortsInfo();
     if (m_topScroll)
         m_topScroll->verticalScrollBar()->setValue(0);
     if (m_overlay->currentIndex() == 0)
@@ -2381,16 +2717,46 @@ void WatchPage::leaveFullscreen()
     // next mouse movement over the video, which is the new rule.
     if (m_back && m_ctrlBar && m_ctrlBar->isVisible())
         m_back->show();
+    // In Shorts the page is the vertical player: the description/queue do
+    // NOT come back on leaving fullscreen.
+    const bool body = !m_shortsMode;
     if (m_midRow)
-        m_midRow->show();
+        m_midRow->setVisible(body);
     if (m_watchBody)
-        m_watchBody->show();
+        m_watchBody->setVisible(body);
     if (m_bottomWidget)
-        m_bottomWidget->show();
+        m_bottomWidget->setVisible(body);
     if (m_bottomSpacer)
-        m_bottomSpacer->show();
+        m_bottomSpacer->setVisible(body);
+    if (m_shortsMode) {
+        updateShortsInfo();
+        setShortsStatus(m_shortsStatusText, m_shortsStatusAllowRetry);
+    }
     emit fullscreenToggled(false);
     NT_DEBUG("E2E fullscreen exit\n");
+}
+
+void WatchPage::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    if (m_shortsMode)
+        positionShortsChrome();
+}
+
+void WatchPage::wheelEvent(QWheelEvent *event)
+{
+    if (m_shortsMode && !m_inFullscreen) {
+        const int dy = event->angleDelta().y();
+        if (dy != 0) {
+            if (dy < 0)
+                m_player->next();
+            else
+                m_player->previousTrack();
+            event->accept();
+            return;
+        }
+    }
+    QWidget::wheelEvent(event);
 }
 
 // Event loop for the overlay: any mouse movement (or click or
@@ -2404,15 +2770,45 @@ bool WatchPage::eventFilter(QObject *watched, QEvent *event)
     // (thumbnail hidden) the click on the video paused when expanding.
     if (m_playerDetached)
         return QWidget::eventFilter(watched, event);
+    if (watched == m_playerContainer
+        && (event->type() == QEvent::Resize || event->type() == QEvent::Move)
+        && m_shortsMode) {
+        // The player area changed (page resized/fullscreen/return from the
+        // mini bar): the chrome follows it.
+        positionShortsChrome();
+    }
     if (event->type() == QEvent::KeyPress) {
         const auto *ke = static_cast<const QKeyEvent *>(event);
         if (ke->key() == Qt::Key_Escape && m_inFullscreen) {
             leaveFullscreen();
             return true;
         }
+        // Shorts: the vertical player is navigated with the arrows, like the
+        // wheel. A control keeps its own keys (the seek slider consumes them).
+        if (m_shortsMode && !m_inFullscreen && !isControlClick(watched)) {
+            if (ke->key() == Qt::Key_Down || ke->key() == Qt::Key_PageDown) {
+                m_player->next();
+                return true;
+            }
+            if (ke->key() == Qt::Key_Up || ke->key() == Qt::Key_PageUp) {
+                m_player->previousTrack();
+                return true;
+            }
+        }
     }
     switch (event->type()) {
     case QEvent::Wheel:
+        if (m_shortsMode && !m_inFullscreen && !isControlClick(watched)) {
+            const auto *we = static_cast<const QWheelEvent *>(event);
+            const int dy = we->angleDelta().y();
+            if (dy != 0) {
+                if (dy < 0)
+                    m_player->next();
+                else
+                    m_player->previousTrack();
+                return true;
+            }
+        }
         showOverlayControls();
         break;
     case QEvent::MouseButtonRelease:
@@ -2665,4 +3061,6 @@ void WatchPage::applyAccent()
     // guard would keep the icons of the previous color.
     m_ovIconSig = -1;
     updateOverlayIcons();
+    if (m_shortsMode)
+        updateShortsInfo();
 }

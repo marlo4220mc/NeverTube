@@ -980,6 +980,10 @@ jobs:
           # normal playback or when the queue already has one.
           $rc = Invoke-Selftest '--selftest-shorts-session'
           if ($rc -ne 0) { exit $rc }
+          $rc = Invoke-Selftest '--selftest-shorts-feed'
+          if ($rc -ne 0) { exit $rc }
+          $rc = Invoke-Selftest '--selftest-shorts-tab'
+          if ($rc -ne 0) { exit $rc }
           # Search suggestions dropdown (offline, no network): the
           # two groups, the history filtering, the discarding of late
           # responses and the panel height cap.
@@ -1404,6 +1408,7 @@ jobs:
                            '--selftest-download-transport',
                            '--selftest-download-resume',
                             '--selftest-single-instance', '--selftest-shorts-session',
+                            '--selftest-shorts-feed', '--selftest-shorts-tab',
                            '--selftest-video-url',
                            '--selftest-search-url',
                            '--selftest-update',
@@ -1795,6 +1800,7 @@ jobs:
                            '--selftest-download-transport',
                            '--selftest-download-resume',
                             '--selftest-single-instance', '--selftest-shorts-session',
+                            '--selftest-shorts-feed', '--selftest-shorts-tab',
                            '--selftest-video-url',
                            '--selftest-search-url',
                            '--selftest-update',

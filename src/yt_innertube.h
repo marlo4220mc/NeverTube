@@ -171,6 +171,48 @@ public slots:
     void fetchChannelTabMore(const QString &channelId, const QString &tab,
                              int limit = 25);
 
+    // Shorts feed of the bottom bar's Shorts tab: POST
+    // /youtubei/v1/reel/reel_watch_sequence with the WEB client. With a seed
+    // (the Short being watched) the sequence continues from it; without it
+    // YouTube serves the general feed. Every page arrives through
+    // shortsFeedReady(); fetchShortsFeedMore() asks for the continuation token
+    // and the UI appends it to the same queue. This is the "next videos"
+    // algorithm of the tab (the real sequence, not the channel's Shorts tab).
+    void fetchShortsFeed(const QString &seedVideoId = QString());
+    void fetchShortsFeedMore();
+    bool shortsFeedHasContinuation() const
+    {
+        return !m_reelContinuation.isEmpty();
+    }
+    bool shortsFeedInFlight() const
+    {
+        return m_reelInFlight || m_reelPending;
+    }
+    // True only when a continuation exists and nothing is in flight (or
+    // waiting for a fresh visitorData): a second request would race the first.
+    bool canContinueShortsFeed() const;
+
+    // Pure helpers, also covered by --selftest-shorts-feed.
+    //
+    // sequenceParams of a feed request: ReelSequence protobuf
+    // (field1 = short id when seeded, field5 { field3 = 5 }, field10 = 25),
+    // base64, URL-encoded ('=' -> %3D). Without a seed only field10 goes:
+    // "UBk%3D", which is the general feed verified against YouTube.
+    static QString shortsSequenceParams(const QString &seedVideoId);
+    // JSON body of the POST. With a continuation it carries `continuation`
+    // (proto field 3) verbatim because the server already percent-encodes it
+    // (re-encoding %3D -> %253D is a 400); otherwise it carries
+    // `sequenceParams` (proto field 4). Exactly one of the two, matching the
+    // XOR the Android client asserts (audg.b()).
+    static QJsonObject reelSequenceBody(const QJsonObject &client,
+                                        const QString &seedVideoId,
+                                        const QString &continuation);
+    // Parser of a page: entries[].command.reelWatchEndpoint (videoId,
+    // playerParams, thumbnail) + continuationEndpoint.continuationCommand.token.
+    static QVector<VideoInfo> parseShortsFeedPage(const QJsonObject &root,
+                                                  QString *continuation);
+    static bool shortsFeedSelfTest();
+
     // Video detail (title, channel, views, date, description and "me
     // gusta") from the /next. videoDetailReady().
     void fetchVideoDetail(const QString &videoId);
@@ -264,6 +306,9 @@ signals:
                       const QVector<Suggestion> &suggestions);
     void channelTabReady(const QString &channelId, const QString &tab,
                          const QVector<VideoInfo> &videos, bool hasMore);
+    // Page of the Shorts feed (the Shorts tab and its continuations). hasMore
+    // = the response brought a continuation token.
+    void shortsFeedReady(const QVector<VideoInfo> &videos, bool hasMore);
     // Channel card (name, avatar, subscribers, description).
     void channelInfoReady(const ChannelInfo &channel);
     // Detail of the current video (translated title/description + likes) from the /next.
@@ -312,6 +357,8 @@ private:
     void handleChannelTab(const QString &channelId, const QString &tab, bool ok,
                           const QString &error, const QByteArray &body,
                           bool more);
+    void requestShortsFeed();
+    void handleShortsFeed(bool ok, const QByteArray &body);
     void requestVideoDetail();
     void handleVideoDetail(const QString &videoId, bool ok,
                            const QString &error, const QByteArray &body);
@@ -425,6 +472,9 @@ private:
     Ipv4Https *m_browseHttp = nullptr;
     Ipv4Https *m_prefetchHttp = nullptr;
     Ipv4Https *m_hedgeHttp = nullptr;
+    // Own lane for the Shorts feed: the tab can ask for a page while a
+    // channel tab or a /player is using m_browseHttp.
+    Ipv4Https *m_reelHttp = nullptr;
     QTimer *m_hedgeTimer = nullptr;
     QString m_videoId;
     QString m_visitorData;
@@ -553,6 +603,18 @@ private:
     bool m_currentDetailPending = false;
     bool m_currentDetailInFlight = false;
     QString m_currentDetailVideoId;
+
+    // Shorts feed (reel_watch_sequence). m_reelContinuation is the token of
+    // the last page; m_reelSeed the Short the feed started from (empty = the
+    // general feed). A page with no entries but a token is followed once more
+    // (up to kReelEmptyPages) instead of ending the feed on the first gap.
+    bool m_reelInFlight = false;
+    bool m_reelPending = false;
+    bool m_reelVisitorRetried = false;
+    QString m_reelContinuation;
+    QString m_reelSeed;
+    int m_reelEmptyPages = 0;
+    static constexpr int kReelEmptyPages = 3;
 
     // Real Home request (/browse FEwhat_to_watch). Independent of the
     // player flow; uses fresh visitorData. m_homeContinuation stores the

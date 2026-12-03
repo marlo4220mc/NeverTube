@@ -160,6 +160,18 @@ Yt::Yt(QObject *parent)
                 }
                 emit channelTabVideosFinished(channelId, tab, valid, hasMore);
             });
+    // Shorts feed of the Shorts tab: only the vertical entries travel (a
+    // reel sequence is all Shorts by construction; the guard keeps the
+    // contract even if the renderer changes).
+    connect(&m_innertube, &Innertube::shortsFeedReady, this,
+            [this](const QVector<VideoInfo> &videos, bool hasMore) {
+                QVector<VideoInfo> valid;
+                for (const VideoInfo &v : videos) {
+                    if (v.id.size() == 11 && v.isShort && !v.isPlaylistEntry())
+                        valid.append(v);
+                }
+                emit shortsFeedReady(valid, hasMore);
+            });
     connect(&m_innertube, &Innertube::videoDetailReady, this,
             [this](const VideoInfo &video, const QString &description,
                    qint64 likeCount) {
@@ -425,6 +437,31 @@ bool Yt::channelShortsCanRequestMore(const QString &channelId) const
 {
     return m_innertube.canContinueChannelTab(
         channelId, QStringLiteral("shorts"));
+}
+
+void Yt::shortsFeed(const QString &seedVideoId)
+{
+    m_innertube.fetchShortsFeed(seedVideoId);
+}
+
+void Yt::shortsFeedMore()
+{
+    m_innertube.fetchShortsFeedMore();
+}
+
+bool Yt::shortsFeedHasMore() const
+{
+    return m_innertube.shortsFeedHasContinuation();
+}
+
+bool Yt::shortsFeedInFlight() const
+{
+    return m_innertube.shortsFeedInFlight();
+}
+
+bool Yt::shortsFeedCanRequestMore() const
+{
+    return m_innertube.canContinueShortsFeed();
 }
 
 void Yt::channelInfo(const QString &channelId)
