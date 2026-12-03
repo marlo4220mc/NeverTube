@@ -447,6 +447,17 @@ QPushButton#shortsSideBtn[active="true"] { border-color: @ACCENT@; }
 /* Loading/error cover of the Shorts tab: truly black, over the player. */
 QWidget#shortsBusy { background: #000000; }
 QLabel#shortsBusyText { color: @METATEXT@; font-size: 14px; }
+/* Scrubbed-preview pill over the Shorts video: the time the drag points at.
+   Opaque enough to read over any frame, and never intercepts the mouse. */
+QLabel#shortsScrubBubble {
+    background: rgba(15, 15, 15, 215);
+    border: 1px solid rgba(255, 255, 255, 40);
+    border-radius: 14px;
+    padding: 4px 12px;
+    color: #FFFFFF;
+    font-weight: 700;
+    font-size: 13px;
+}
 
 /* Title of the "A continuacion" block and counter to its right. */
 QLabel#queueTitle { font-weight: 600; font-size: 13px; color: @TEXT@; }

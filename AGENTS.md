@@ -1190,6 +1190,21 @@ button; mute toggles `PlayerController` and persists the setting. The column is
 clamped to the video area so it never overflows on short windows.
 `--selftest-shorts-tab` checks the four buttons, the mute toggle and the URL.
 
+A thin **segmented progress bar** (`nt::ShortsProgressBar`,
+`src/ui/pages/shorts_progress_bar.h`) runs across the top of the video: one
+segment per Short of the reel sequence, the previous ones filled in the accent
+and the current one filled up to its playback fraction, like the phone app's
+`ShortsPlayerProgressPresenter`. When the feed is longer than 100 Shorts the
+bar draws a 100-segment window centered on the current one (pure
+`shortsProgressWindow()` in `models.h`), so a very long reel never turns the
+segments into sub-pixel slivers. The bar is click-through and takes no mouse
+events. **Scrubbing**: pressing the video arms a horizontal drag; once it moves
+more than 12 px it seeks the current Short and shows a time pill
+(`#shortsScrubBubble`, the `ReelScrubbedPreviewView` role) that follows the
+cursor. A press that never becomes a drag is still the tap that toggles
+play/pause (the decision moved from press to release so the drag can win).
+`--selftest-shorts-tab` checks the widgets exist and the windowing math.
+
 ## "A continuación" mode (queue seeding)
 
 The seeding mode is chosen with `NEVERTUBE_NEXT_MODE`:

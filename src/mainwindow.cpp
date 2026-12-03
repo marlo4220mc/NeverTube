@@ -3980,6 +3980,12 @@ bool MainWindow::shortsTabSelfTest()
                  : nullptr;
         check(body != nullptr && busy != nullptr && retry != nullptr,
               "controles de Shorts existen en WatchPage");
+        QWidget *progress =
+            watch->findChild<QWidget *>(QStringLiteral("shortsProgress"));
+        QWidget *scrubBubble =
+            watch->findChild<QWidget *>(QStringLiteral("shortsScrubBubble"));
+        check(progress != nullptr && scrubBubble != nullptr,
+              "barra segmentada y burbuja de scrub existen en WatchPage");
         check(!watch->shortsMode(), "WatchPage inicia fuera de modo Shorts");
         check(body && body->isVisible(),
               "cuerpo normal visible antes de entrar a Shorts");
@@ -4097,6 +4103,24 @@ bool MainWindow::shortsTabSelfTest()
     check(shortsShareUrl(QStringLiteral("abc123XYZ_-"))
               == QLatin1String("https://www.youtube.com/shorts/abc123XYZ_-"),
           "la URL de compartir de un Short es la de /shorts/");
+    {
+        // Segmented Shorts progress bar layout (pure): the whole sequence when
+        // it fits, otherwise a maxSegments window centered on the current one.
+        const ShortsProgressWindow whole = shortsProgressWindow(6, 3, 100);
+        check(whole.first == 0 && whole.count == 6,
+              "barra segmentada: secuencia corta muestra todos los segmentos");
+        const ShortsProgressWindow mid = shortsProgressWindow(500, 250, 100);
+        check(mid.count == 100 && mid.first == 200,
+              "barra segmentada: ventana centrada en el Short actual");
+        const ShortsProgressWindow start = shortsProgressWindow(500, 3, 100);
+        check(start.count == 100 && start.first == 0,
+              "barra segmentada: cerca del inicio la ventana no se sale");
+        const ShortsProgressWindow end = shortsProgressWindow(500, 499, 100);
+        check(end.count == 100 && end.first == 400,
+              "barra segmentada: cerca del final la ventana no se sale");
+        const ShortsProgressWindow empty = shortsProgressWindow(0, 0, 100);
+        check(empty.count == 0, "barra segmentada: sin Shorts no hay segmentos");
+    }
 
     // 5. Endless feed fallback selection (SOFT_REFRESH -> re-seed -> bounded stop).
     window.m_shortsFeedMode = true;

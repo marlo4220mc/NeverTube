@@ -148,3 +148,30 @@ inline QString shortsShareUrl(const QString &videoId)
 {
     return QStringLiteral("https://www.youtube.com/shorts/") + videoId;
 }
+
+// Window of feed indices drawn by the Shorts progress bar when the reel
+// sequence is longer than the maximum number of segments that fit on screen.
+struct ShortsProgressWindow
+{
+    int first = 0;
+    int count = 0;
+};
+
+// Pure layout decision of the Shorts progress bar (see shorts_progress_bar.h):
+// the whole sequence when it fits, otherwise a maxSegments-wide window centered
+// on the current Short. Kept free of Qt widgets so it can be checked offline.
+inline ShortsProgressWindow shortsProgressWindow(int total, int current,
+                                                 int maxSegments)
+{
+    ShortsProgressWindow w;
+    if (total <= 0 || maxSegments <= 0)
+        return w;
+    if (total <= maxSegments) {
+        w.first = 0;
+        w.count = total;
+        return w;
+    }
+    w.count = maxSegments;
+    w.first = qBound(0, current - maxSegments / 2, total - maxSegments);
+    return w;
+}

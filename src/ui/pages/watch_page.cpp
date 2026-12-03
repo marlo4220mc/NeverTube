@@ -50,6 +50,7 @@
 #include "../theme.h"
 #include "../thumbnail_cache.h"
 #include "../video_list_view.h"
+#include "shorts_progress_bar.h"
 
 // Player menu resolutions, from lowest to highest. SINGLE source of
 // truth: the menu indices (m_qualityItems), idxToQuality,
@@ -1297,6 +1298,19 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
     busyLay->addStretch(2);
     m_shortsBusy->hide();
 
+    // Segmented progress bar over the reel sequence. Thin, non-interactive and
+    // click-through, like the phone app's ShortsPlayerProgressPresenter.
+    m_shortsProgress = new nt::ShortsProgressBar(this);
+    m_shortsProgress->hide();
+
+    // Scrubbed-preview pill. Its time text is set while dragging the video to
+    // the left/right; it is styled by #shortsScrubBubble.
+    m_shortsScrubBubble = new QLabel(this);
+    m_shortsScrubBubble->setObjectName(QStringLiteral("shortsScrubBubble"));
+    m_shortsScrubBubble->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    m_shortsScrubBubble->setAlignment(Qt::AlignCenter);
+    m_shortsScrubBubble->hide();
+
     connect(m_shortsPrevBtn, &QPushButton::clicked, this,
             [this]() { m_player->previousTrack(); });
     connect(m_shortsNextBtn, &QPushButton::clicked, this,
@@ -1576,8 +1590,10 @@ void WatchPage::onCurrentChanged()
     }
     if (!m_player->isActive()) {
         m_title->setText(nt::tr("watch.playing"));
-        if (m_shortsMode)
+        if (m_shortsMode) {
             updateShortsInfo();
+            updateShortsProgress();
+        }
         return;
     }
     // Page with a single scroll (YouTube style): on changing video it
@@ -1615,14 +1631,18 @@ void WatchPage::onCurrentChanged()
     m_meta->setText(nt::tr("watch.loadingDetails"));
     if (m_shortsMode)
         updateShortsInfo();
+    if (m_shortsMode)
+        updateShortsProgress();
 }
 
 void WatchPage::onQueueChanged()
 {
     m_queue = m_player->queue();
     updateQueue();
-    if (m_shortsMode)
+    if (m_shortsMode) {
         updateShortsInfo();
+        updateShortsProgress();
+    }
 }
 
 void WatchPage::updateQueue()
@@ -1699,10 +1719,17 @@ void WatchPage::setShortsMode(bool on)
         }
         if (!on && m_shortsBusy)
             m_shortsBusy->hide();
-        if (!on)
+        if (!on) {
             m_shortsRefreshEnabled = false;
+            if (m_shortsProgress)
+                m_shortsProgress->hide();
+            hideShortsScrub();
+            m_shortsScrubArmed = false;
+            m_shortsScrubbing = false;
+        }
     }
     updateShortsInfo();
+    updateShortsProgress();
     positionShortsChrome();
     NT_DEBUG("E2E shorts mode=%d\n", on ? 1 : 0);
 }
@@ -1739,6 +1766,7 @@ void WatchPage::setShortsStatus(const QString &text, bool allowRetry)
         }
     }
     updateShortsInfo();
+    updateShortsProgress();
 }
 
 void WatchPage::updateShortsInfo()
@@ -1865,10 +1893,96 @@ void WatchPage::positionShortsChrome()
         if (m_shortsBusy->isVisible())
             m_shortsBusy->raise();
     }
+    // Segmented progress bar across the top of the video area.
+    if (m_shortsProgress) {
+        const int inset = qMax(10, margin);
+        const int barH = m_shortsProgress->height();
+        m_shortsProgress->setGeometry(area.x() + inset, area.y() + inset / 2,
+                                      qMax(1, area.width() - 2 * inset), barH);
+        if (m_shortsProgress->isVisible())
+            m_shortsProgress->raise();
+    }
+    // The preview pill follows the drag; keep it inside the video area.
+    if (m_shortsScrubBubble && m_shortsScrubbing) {
+        const int bw = m_shortsScrubBubble->width();
+        const int bh = m_shortsScrubBubble->height();
+        int bx = m_shortsScrubBubble->x();
+        bx = qBound(area.x(), bx, qMax(area.x(), area.right() - bw));
+        const int by = area.center().y() - bh / 2;
+        m_shortsScrubBubble->move(bx, by);
+    }
     if (m_shortsInfo->isVisible())
         m_shortsInfo->raise();
     if (m_shortsSide->isVisible())
         m_shortsSide->raise();
+}
+
+void WatchPage::updateShortsProgress()
+{
+    if (!m_shortsProgress)
+        return;
+    // One segment per Short of the reel sequence, with the playback fraction of
+    // the current one. Only in a real Shorts session (the tab/feed or a channel
+    // Shorts list); a normal playlist opened as a Short has no reel sequence.
+    const bool on = m_shortsMode && !m_shortsStatusVisible
+                    && m_player->isActive() && m_player->shortsSession()
+                    && m_player->queue().size() > 1;
+    if (!on) {
+        m_shortsProgress->hide();
+        return;
+    }
+    const double dur = m_player->duration();
+    const double frac = dur > 0.0
+        ? qBound(0.0, m_player->position() / dur, 1.0)
+        : 0.0;
+    m_shortsProgress->setSequence(m_player->queue().size(), m_player->index(),
+                                  frac);
+    if (!m_shortsProgress->isVisible()) {
+        m_shortsProgress->show();
+        m_shortsProgress->raise();
+    }
+}
+
+bool WatchPage::shortsScrubEnabled() const
+{
+    return m_shortsMode && !m_shortsStatusVisible && m_player->isActive()
+           && m_player->shortsSession() && m_player->duration() > 0.0;
+}
+
+void WatchPage::updateShortsScrub(int globalX)
+{
+    if (!m_playerContainer || !m_shortsScrubBubble)
+        return;
+    const QRect globalArea(m_playerContainer->mapToGlobal(QPoint(0, 0)),
+                           m_playerContainer->size());
+    if (globalArea.width() <= 0)
+        return;
+    const double dur = m_player->duration();
+    double frac = double(globalX - globalArea.x())
+                  / double(qMax(1, globalArea.width()));
+    frac = qBound(0.0, frac, 1.0);
+    const double target = frac * dur;
+    m_player->seek(target);
+    // The bubble is a child of the page: work in page coordinates.
+    const QRect area(m_playerContainer->mapTo(this, QPoint(0, 0)),
+                     m_playerContainer->size());
+    m_shortsScrubBubble->setText(fmtTime(target));
+    m_shortsScrubBubble->adjustSize();
+    const int bw = m_shortsScrubBubble->width();
+    const int bh = m_shortsScrubBubble->height();
+    int bx = mapFromGlobal(QPoint(globalX, 0)).x() - bw / 2;
+    bx = qBound(area.x(), bx, qMax(area.x(), area.right() - bw));
+    m_shortsScrubBubble->move(bx, area.center().y() - bh / 2);
+    if (!m_shortsScrubBubble->isVisible())
+        m_shortsScrubBubble->show();
+    m_shortsScrubBubble->raise();
+    updateShortsProgress();
+}
+
+void WatchPage::hideShortsScrub()
+{
+    if (m_shortsScrubBubble)
+        m_shortsScrubBubble->hide();
 }
 
 void WatchPage::onRelatedReady(const QString &videoId,
@@ -2461,6 +2575,10 @@ void WatchPage::onPositionChanged(double position, double duration)
         if (m_ovPrevBtn->isEnabled() != available)
             m_ovPrevBtn->setEnabled(available);
     }
+    // The segmented Shorts bar follows the playback fraction of this Short
+    // (and the queue count whenever a page was appended).
+    if (m_shortsMode)
+        updateShortsProgress();
 }
 
 void WatchPage::onQualityChanged(int index)
@@ -2921,14 +3039,31 @@ bool WatchPage::eventFilter(QObject *watched, QEvent *event)
         }
         showOverlayControls();
         break;
-    case QEvent::MouseButtonRelease:
+    case QEvent::MouseButtonRelease: {
         // Releases whatever was pressed on the bar: on release, the 2.5 s
         // timer can hide it again. Without this, a slow click ate it.
         if (m_ctrlPressed && isControlClick(watched)) {
             m_ctrlPressed = false;
             showOverlayControls();
         }
+        // Shorts: a press over the video armed either a scrub or a tap. A real
+        // scrub commits silently; a press that never moved horizontally is the
+        // tap that toggles play/pause (same single-click behavior as before,
+        // moved from press to release so the drag can win).
+        if (m_shortsScrubArmed) {
+            const bool scrubbed = m_shortsScrubbing;
+            m_shortsScrubArmed = false;
+            m_shortsScrubbing = false;
+            if (scrubbed) {
+                hideShortsScrub();
+            } else if (!isControlClick(watched)) {
+                NT_DEBUG("E2E playPause phase=%s\n",
+                         m_player->phase().toUtf8().constData());
+                m_player->playPause();
+            }
+        }
         break;
+    }
     case QEvent::MouseMove:
     case QEvent::MouseButtonPress:
     case QEvent::MouseButtonDblClick: {
@@ -2946,6 +3081,36 @@ bool WatchPage::eventFilter(QObject *watched, QEvent *event)
         // stay still and the box goes away with your finger on it).
         if (event->type() == QEvent::MouseButtonPress && isControlClick(watched))
             m_ctrlPressed = true;
+        // Shorts scrubbing: a press over the video arms a horizontal drag that
+        // seeks the current Short and shows the preview pill. The decision
+        // between scrub and tap is taken on release (see MouseButtonRelease).
+        if (event->type() == QEvent::MouseButtonPress && m_shortsMode
+            && isVideoClick(watched) && !isControlClick(watched)) {
+            const qint64 nowMs =
+                static_cast<const QMouseEvent *>(event)->timestamp();
+            if (!(nowMs == m_lastVideoPressMs && gp == m_lastVideoPressPos)) {
+                m_lastVideoPressMs = nowMs;
+                m_lastVideoPressPos = gp;
+                m_shortsScrubArmed = true;
+                m_shortsScrubbing = false;
+                m_shortsScrubOrigin = gp;
+            }
+            break;
+        }
+        if (event->type() == QEvent::MouseMove && m_shortsScrubArmed) {
+            const auto *me = static_cast<const QMouseEvent *>(event);
+            if (me->buttons() & Qt::LeftButton) {
+                const int dx = gp.x() - m_shortsScrubOrigin.x();
+                const int dy = gp.y() - m_shortsScrubOrigin.y();
+                if (!m_shortsScrubbing && qAbs(dx) > 12
+                    && qAbs(dx) > qAbs(dy) && shortsScrubEnabled())
+                    m_shortsScrubbing = true;
+                if (m_shortsScrubbing) {
+                    updateShortsScrub(gp.x());
+                    break;
+                }
+            }
+        }
         // A single click on the video toggles play/pause immediately.
         // Note: the same click hooks events on two widgets (PlayerWidget and
         // the overlay QWidget), so we deduplicate the same physical click

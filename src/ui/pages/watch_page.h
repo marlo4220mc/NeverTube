@@ -33,6 +33,8 @@ class QEvent;
 class SeekSlider;
 class QSlider;
 class VideoListView;
+
+namespace nt { class ShortsProgressBar; }
 class PlayerContainer;
 
 class WatchPage : public QWidget
@@ -164,6 +166,16 @@ private:
     void updateShortsInfo();
     // Places the Shorts chrome over the player area (the scroll can move it).
     void positionShortsChrome();
+    // Pushes the reel sequence position (total, index, playback fraction) to
+    // the segmented Shorts progress bar and shows/hides it.
+    void updateShortsProgress();
+    // True when the Shorts scrubbed-preview bubble must follow a horizontal
+    // drag on the video (Shorts surface, media loaded and not covered).
+    bool shortsScrubEnabled() const;
+    // Moves the preview bubble to `globalX` and seeks the current Short to the
+    // time that position maps to inside the video area.
+    void updateShortsScrub(int globalX);
+    void hideShortsScrub();
     // Meta line (views · date) alone, without re-requesting the channel avatar.
     void updateMeta();
     // Writes the gear's tooltip: the active resolution if it is known, the plain
@@ -381,6 +393,16 @@ private:
     QWidget *m_shortsBusy = nullptr;
     QLabel *m_shortsBusyText = nullptr;
     QPushButton *m_shortsRetryBtn = nullptr;
+    // Segmented progress bar over the reel sequence (ShortsPlayerProgressPresenter).
+    nt::ShortsProgressBar *m_shortsProgress = nullptr;
+    // Scrubbed-preview bubble: a pill with the time the drag points at
+    // (ReelScrubbedPreviewView). Armed on a press over the video, it turns into
+    // a real scrub once the drag moves horizontally enough; a press that never
+    // becomes a scrub is still the tap that toggles play/pause.
+    QLabel *m_shortsScrubBubble = nullptr;
+    bool m_shortsScrubArmed = false;
+    bool m_shortsScrubbing = false;
+    QPoint m_shortsScrubOrigin = QPoint(-100000, -100000);
 
     QVector<VideoInfo> m_queue;
     int m_queueStart = -1;
