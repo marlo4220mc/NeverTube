@@ -1205,6 +1205,28 @@ cursor. A press that never becomes a drag is still the tap that toggles
 play/pause (the decision moved from press to release so the drag can win).
 `--selftest-shorts-tab` checks the widgets exist and the windowing math.
 
+**Native playback of the item.** The reel feed already carries, per Short, the
+`reelWatchEndpoint.playerParams` and `reelWatchEndpoint.params` (kept in
+`VideoInfo::playerParams` / `VideoInfo::reelWatchParams`). While the latter is
+set, the player does not call `/player`: it POSTs `reel/reel_item_watch` with
+the **IOS** client and the body
+`{context:{client}, playerRequest:{videoId, params}, params}` (verified live;
+the older root-level hint keys answer `REEL_ITEM_WATCH_STATUS_BAD_REQUEST`, and
+WEB answers the same). The nested `playerResponse` is handed to the same engine
+as `/player` only when it is playable (status `OK`, same `videoId`,
+`hlsManifestUrl` present), which is where the SABR-only WEB response of the old
+path fell short. If it is not playable the flight falls back **once** to the
+`/player` VISIONOS cascade (`m_reelWatchFellBack` prevents a loop). The isolated
+prefetch lane of the next Short follows the same shape and, on a useless iOS
+answer, reissues `/player` on its own lane; a cache entry warmed this way
+remembers the IOS client index so later master/HLS requests keep its headers.
+The iOS response also carries the like count
+(`overlay.reelPlayerOverlayRenderer.likeButton…likeCount`); it is deliberately
+not painted because the Shorts surface has no count label and adding one only
+for this would be dead weight (`m_likeCount` stays with the normal page).
+`--selftest-shorts-feed` checks the wire body, the unwrapping, the rejection of
+a foreign id / missing HLS and the feed parsing of both params.
+
 ## "A continuación" mode (queue seeding)
 
 The seeding mode is chosen with `NEVERTUBE_NEXT_MODE`:

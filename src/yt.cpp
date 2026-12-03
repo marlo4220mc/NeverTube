@@ -558,18 +558,20 @@ void Yt::getShortsSource(const QString &videoId)
 
 void Yt::resolveStream(const QString &videoId, int maxHeight,
                        bool forceRefresh, bool allowConsumed,
-                       const QString &playerParams)
+                       const QString &playerParams,
+                       const QString &reelWatchParams)
 {
     const int winning = m_winningClient.value(videoId, kResolveUnknown);
     NT_DEBUG("E2E resolveStream id=%s maxH=%d winner=%d refresh=%d reuse=%d\n",
              videoId.toUtf8().constData(), maxHeight, winning,
              int(forceRefresh), int(allowConsumed));
     resolveViaInnertube(videoId, maxHeight, winning, forceRefresh,
-                        allowConsumed, playerParams);
+                        allowConsumed, playerParams, reelWatchParams);
 }
 
 void Yt::prefetchStream(const QString &videoId, int maxHeight,
-                        const QString &playerParams)
+                        const QString &playerParams,
+                        const QString &reelWatchParams)
 {
     m_prefetchHeights.insert(videoId, maxHeight);
     if (m_prefetchHeights.size() > 32) {
@@ -578,7 +580,7 @@ void Yt::prefetchStream(const QString &videoId, int maxHeight,
     }
     m_innertube.prefetchPlayer(videoId, maxHeight,
                                m_codecProfile == CodecProfile::Modern,
-                               playerParams);
+                               playerParams, reelWatchParams);
 }
 
 void Yt::clearPrefetchedSabr()
@@ -660,7 +662,8 @@ void Yt::requestAdaptiveFormats(const QString &videoId, bool forceRefresh)
 void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
                              int preferredClient, bool forceRefresh,
                              bool allowConsumed,
-                             const QString &playerParams)
+                             const QString &playerParams,
+                             const QString &reelWatchParams)
 {
     auto *guard = new QObject(this);
     auto *innTube = &m_innertube;
@@ -735,7 +738,8 @@ void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
                         });
                 connect(sess, &sabr::SabrSession::failed, guard,
                         [this, guard, videoId, maxHeight, preferredClient,
-                         playerParams, forceRefresh, allowConsumed, gen, sess](
+                         playerParams, reelWatchParams, forceRefresh,
+                         allowConsumed, gen, sess](
                             const QString &reason) {
                             sess->deleteLater();
                             if (m_sabrBlockedIds.size() > 64)
@@ -748,7 +752,8 @@ void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
                             guard->deleteLater();
                             resolveViaInnertube(videoId, maxHeight,
                                                 preferredClient, forceRefresh,
-                                                allowConsumed, playerParams);
+                                                allowConsumed, playerParams,
+                                                reelWatchParams);
                         });
                 return;
             }
@@ -1134,7 +1139,7 @@ void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
             });
 
     m_innertube.fetchHls(videoId, preferredClient, forceRefresh, allowConsumed,
-                         playerParams);
+                         playerParams, reelWatchParams);
 }
 
 void Yt::trackSabrSession(const QString &sessionId, sabr::SabrSession *session)

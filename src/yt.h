@@ -86,11 +86,13 @@ public:
     // allowConsumed=true reuses an already-played entry (quality switches).
     void resolveStream(const QString &videoId, int maxHeight,
                        bool forceRefresh = false, bool allowConsumed = false,
-                       const QString &playerParams = QString());
+                       const QString &playerParams = QString(),
+                       const QString &reelWatchParams = QString());
     // Background prefetch of stream metadata (and master/sidx) on an isolated
     // transport lane.
     void prefetchStream(const QString &videoId, int maxHeight,
-                        const QString &playerParams = QString());
+                        const QString &playerParams = QString(),
+                        const QString &reelWatchParams = QString());
 
     // Asks for the ADAPTIVE FORMATS of a video (the ones with a direct URL,
     // the initRange and the indexRange of each one) and emits them as
@@ -241,7 +243,8 @@ private:
     void resolveViaInnertube(const QString &videoId, int maxHeight,
                              int preferredClient, bool forceRefresh = false,
                              bool allowConsumed = false,
-                             const QString &playerParams = QString());
+                             const QString &playerParams = QString(),
+                             const QString &reelWatchParams = QString());
     QString buildFilteredMaster(const QString &videoId,
                                 const QByteArray &masterBody, int maxHeight);
     // Local synthetic HLS to play AV1 through the HLS path (YouTube does not

@@ -35,6 +35,11 @@ struct VideoInfo
     // Android client): refreshes the upcoming sequence from this Short when
     // NEXT stalls or ends. Empty outside reel feeds.
     QString softRefreshContinuation;
+    // Per-item reel params (`reelWatchEndpoint.params`, bmbn.C in the Android
+    // client): the second field of `playerRequest` in the POST
+    // reel/reel_item_watch that plays a Short. Empty for regular videos and
+    // URLs; kept in-memory with the selected queue item.
+    QString reelWatchParams;
     // Playlist / mix the row belongs to (RD…, PL…, OLAK…): a mix does NOT have
     // a video id of its own in the modern layout, it has the id of the
     // playlist, so the row is only playable through it. Empty = plain video.

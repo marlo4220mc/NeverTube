@@ -83,7 +83,8 @@ PlayerController::PlayerController(Yt *yt, PlayerWidget *player,
         m_lastPrefetchedNextId = nextId;
         NT_DEBUG("E2E queue prefetch nextIdx=%d id=%s\n", nextIdx,
                  nextId.toUtf8().constData());
-        m_yt->prefetchStream(nextId, m_maxHeight, next.playerParams);
+        m_yt->prefetchStream(nextId, m_maxHeight, next.playerParams,
+                             next.reelWatchParams);
     });
     if (m_yt) {
         connect(m_yt, &Yt::streamInterrupted, this,
@@ -429,7 +430,8 @@ void PlayerController::startResolve(bool forceRefresh, bool allowConsumed)
                                        resolveFailed(message);
                                });
     m_yt->resolveStream(m_queue[m_index].id, m_maxHeight, forceRefresh,
-                        allowConsumed, m_queue[m_index].playerParams);
+                        allowConsumed, m_queue[m_index].playerParams,
+                        m_queue[m_index].reelWatchParams);
 }
 
 void PlayerController::onStreamResolved(const StreamInfo &stream)

@@ -96,12 +96,14 @@ public slots:
     // on the active video); false only hits fresh unused prefetches.
     void fetchHls(const QString &videoId, int preferredClient = -1,
                   bool forceRefresh = false, bool allowConsumed = false,
-                  const QString &playerParams = QString());
+                  const QString &playerParams = QString(),
+                  const QString &reelWatchParams = QString());
     // Background prefetch on an isolated transport lane: populates m_hlsCache
     // (consumed=false) without touching m_videoId/m_flightVideoId or emitting
     // player signals.
     void prefetchPlayer(const QString &videoId, int maxHeight, bool preferAv1,
-                        const QString &playerParams = QString());
+                        const QString &playerParams = QString(),
+                        const QString &reelWatchParams = QString());
     // Async sidx range fetch for AV1 synthetic HLS (replaces blocking loop).
     void fetchAv1Sidx(const QString &videoId, int itag, const QString &url,
                       qint64 start, qint64 end);
@@ -356,6 +358,21 @@ signals:
 private:
     void fetchVisitorData();
     void requestPlayer();
+    // Native Shorts watch call (POST reel/reel_item_watch) used instead of
+    // /player while m_flightReelWatchParams is set.
+    void requestReelItemWatch();
+    // Wire body of POST reel/reel_item_watch (shared with the prefetch lane and
+    // the offline selftest): {context, playerRequest{videoId, params}, params}.
+    static QJsonObject reelItemWatchBody(const QJsonObject &client,
+                                         const QString &videoId,
+                                         const QString &playerParams,
+                                         const QString &reelWatchParams);
+    // True if a reel_item_watch response carries a playable playerResponse for
+    // videoId (playabilityStatus OK, same id, hlsManifestUrl present).
+    // *playerResponse receives the unwrapped response.
+    static bool reelItemWatchPlayable(const QJsonObject &root,
+                                      const QString &videoId,
+                                      QJsonObject *playerResponse);
     void requestNext();
     void requestRadio();
     // Second request of the radio fallback: the same /next with the WEB
@@ -416,6 +433,18 @@ private:
     void handleFormatsForDownloader(const QString &videoId, bool ok,
                                    const QByteArray &body);
     void handlePlayer(bool ok, const QString &error, const QByteArray &body);
+    // Shared body of a successful /player or reel/reel_item_watch response:
+    // playabilityStatus, videoDetails, streamingData → cache + signals. The
+    // reel path extracts `playerResponse` first and passes it here.
+    void processPlayerRoot(const QJsonObject &root);
+    // Response of POST reel/reel_item_watch (the native Shorts watch call):
+    // unwraps `playerResponse` and hands it to processPlayerRoot; on failure or
+    // an empty playerResponse it advances the client or falls back to /player.
+    void handleReelItemWatch(bool ok, const QString &error,
+                             const QByteArray &body);
+    // Last resort of the reel_item_watch path: re-issues the request through
+    // /player (once) so a Short still plays if the reel endpoint misbehaves.
+    void reelWatchFallback(const QString &reason);
     void handleMaster(bool ok, const QString &error, const QByteArray &body);
     void fail(const QString &reason);
     QVector<VideoInfo> parseRelated(const QJsonObject &root) const;
@@ -478,7 +507,23 @@ private:
     void launchHedgePlayer();
     void handlePrefetchPlayer(const QString &videoId, int maxHeight,
                               bool preferAv1, const QString &playerParams,
-                              bool ok, const QByteArray &body);
+                              const QString &reelWatchParams, bool ok,
+                              const QByteArray &body);
+    // Same isolated lane, native reel endpoint: unwraps `playerResponse` and
+    // falls back to /player on the same lane if it is not usable.
+    void handlePrefetchReelItemWatch(const QString &videoId, int maxHeight,
+                                     bool preferAv1,
+                                     const QString &playerParams,
+                                     const QString &reelWatchParams, bool ok,
+                                     const QByteArray &body);
+    // Issues the /player request of the isolated prefetch lane (initial call
+    // and reel fallback).
+    void requestPrefetchPlayer(const QString &videoId, int maxHeight,
+                               bool preferAv1, const QString &playerParams);
+    // Shared success tail of the prefetch lane (cache + prefetchReady + step 2).
+    void storePrefetchRoot(const QString &videoId, int maxHeight,
+                           bool preferAv1, const QString &playerParams,
+                           const QJsonObject &root);
     void evictOldCacheEntries();
     friend bool prefetchCacheSelfTest();
     friend bool reelFilterSelfTest();
@@ -575,12 +620,22 @@ private:
     bool m_prefetchInFlight = false;
     QString m_prefetchVideoId;
     QString m_prefetchPlayerParams;
+    // Same hints as the active flight; the prefetch lane uses the native
+    // Shorts call first and falls back to /player on its own lane.
+    QString m_prefetchReelWatchParams;
     int m_prefetchMaxHeight = 1080;
     bool m_prefetchPreferAv1 = false;
 
     // Current /player request hint from a Shorts reelWatchEndpoint. Empty for
     // regular videos; not persisted in the per-video stream cache.
     QString m_flightPlayerParams;
+    // Current reel/reel_item_watch hint (`reelWatchEndpoint.params`). When set,
+    // the player request goes to the native Shorts endpoint; empty uses
+    // /player. Same lifetime rules as m_flightPlayerParams.
+    QString m_flightReelWatchParams;
+    // True once the native reel/reel_item_watch attempt of this flight fell
+    // back to /player, so a second failure cannot loop into the reel path.
+    bool m_reelWatchFellBack = false;
 
     // Async sidx fetch state for active player resolution.
     bool m_sidxInFlight = false;
