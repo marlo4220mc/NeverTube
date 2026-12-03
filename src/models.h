@@ -130,3 +130,14 @@ constexpr bool shouldRequestShortsNext(bool shortsSession, bool loading,
 {
     return shortsSession && loading && !hasQueuedNext;
 }
+
+// Shorts live only on their own surface (the vertical player), like in the
+// phone app: they never keep playing in the background. So a Short is NOT
+// detached to the mini player and NOT published to the OS media controls
+// (hardware media keys, desktop widget); leaving the Shorts page stops it
+// instead of hiding it. A normal video, on the other hand, outlives its
+// surface in both places (mini player + system media session).
+constexpr bool videoKeepsBackgroundSession(bool shortsSession) noexcept
+{
+    return !shortsSession;
+}

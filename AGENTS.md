@@ -1161,6 +1161,21 @@ The pure part is in `src/reels_filter.*` and its selftest
 **measures**: without them nothing is discarded (a video is never dropped by
 ignorance).
 
+## Shorts playback surface (no mini player, no media session)
+
+Shorts play only on their own vertical surface, like in the phone app. A
+Short is **never** detached to the mini player and is **never** published to
+the OS media controls (MPRIS/SMTC, hardware media keys, Bluetooth
+headphones): leaving the Shorts page stops it instead of leaving it playing
+in the background. The rule is the pure
+`videoKeepsBackgroundSession(shortsSession)` in `src/models.h`, used by
+`MainWindow::updateMiniPlayer`, by the stack page-change handler (which stops
+the session when the page is not the Player) and by
+`updateSystemMedia` (which publishes an empty track with status `Stopped` and
+the transport disabled while the session is a Shorts one). The mini player
+visibility formula is `miniPlayerShouldShow()` in `mainwindow.cpp`. Both are
+checked by `--selftest-shorts-session` and `--selftest-shorts-tab`.
+
 ## "A continuación" mode (queue seeding)
 
 The seeding mode is chosen with `NEVERTUBE_NEXT_MODE`:

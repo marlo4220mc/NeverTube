@@ -1459,7 +1459,16 @@ MainWindow::MainWindow(QWidget *parent)
                 updateMiniTimeText();
             });
     connect(m_pages, &QStackedWidget::currentChanged, this,
-            [this](int) {
+            [this](int index) {
+                // Shorts are a surface of their own: no mini player and no OS
+                // media session. Leaving the vertical player stops playback
+                // instead of hiding it in the background like a normal video
+                // (the phone app behaves the same way).
+                if (index != 3 && m_player.isActive()
+                    && !videoKeepsBackgroundSession(m_player.shortsSession())) {
+                    resetShortsState();
+                    m_player.stop();
+                }
                 updateMiniPlayer();
                 updateDownloadPlaybackState();
             });
@@ -1707,36 +1716,42 @@ bool MainWindow::nativeEvent(const QByteArray &eventType, void *message, long *r
         const auto *msg = static_cast<const MSG *>(message);
         if (msg->message == WM_APPCOMMAND) {
             const int cmd = GET_APPCOMMAND_LPARAM(msg->lParam);
+            // Shorts are not a media session: the hardware media keys do not
+            // drive them (they stop with their own surface, like the phone
+            // app). See setupSystemMedia()/updateSystemMedia().
+            const bool shorts = m_player.shortsSession();
             switch (cmd) {
             case APPCOMMAND_MEDIA_PLAY_PAUSE:
-                if (m_player.isActive())
+                if (!shorts && m_player.isActive())
                     m_player.playPause();
                 *result = 1;
                 return true;
             case APPCOMMAND_MEDIA_PLAY:
-                if (m_player.isActive() && m_player.isPaused())
+                if (!shorts && m_player.isActive() && m_player.isPaused())
                     m_player.playPause();
                 *result = 1;
                 return true;
             case APPCOMMAND_MEDIA_PAUSE:
-                if (m_player.isActive() && !m_player.isPaused())
+                if (!shorts && m_player.isActive() && !m_player.isPaused())
                     m_player.playPause();
                 *result = 1;
                 return true;
             case APPCOMMAND_MEDIA_STOP:
-                resetShortsState();
-                if (m_player.isActive())
-                    m_player.stop();
+                if (!shorts) {
+                    resetShortsState();
+                    if (m_player.isActive())
+                        m_player.stop();
+                }
                 *result = 1;
                 return true;
             case APPCOMMAND_MEDIA_NEXTTRACK:
-                if (m_player.isActive()
+                if (!shorts && m_player.isActive()
                     && (m_player.hasNext() || m_player.shortsCanRequestNext()))
                     m_player.next();
                 *result = 1;
                 return true;
             case APPCOMMAND_MEDIA_PREVIOUSTRACK:
-                if (m_player.isActive())
+                if (!shorts && m_player.isActive())
                     m_player.previous();
                 *result = 1;
                 return true;
@@ -1753,49 +1768,76 @@ void MainWindow::setupSystemMedia()
 {
     m_smc = new nt::SystemMediaControls(this);
 
-    connect(m_smc, &nt::SystemMediaControls::playRequested, this, [this]() {
+    // Shorts are NOT an OS media session (hardware media keys, Bluetooth
+    // headphones, the desktop widget): those belong to normal videos, as in
+    // the phone app. See updateSystemMedia() for the published state.
+    const auto shortsSession = [this]() {
+        return !videoKeepsBackgroundSession(m_player.shortsSession());
+    };
+
+    connect(m_smc, &nt::SystemMediaControls::playRequested, this, [this, shortsSession]() {
+        if (shortsSession())
+            return;
         if (m_player.isActive() && m_player.isPaused())
             m_player.playPause();
     });
-    connect(m_smc, &nt::SystemMediaControls::pauseRequested, this, [this]() {
+    connect(m_smc, &nt::SystemMediaControls::pauseRequested, this, [this, shortsSession]() {
+        if (shortsSession())
+            return;
         if (m_player.isActive() && !m_player.isPaused())
             m_player.playPause();
     });
-    connect(m_smc, &nt::SystemMediaControls::playPauseRequested, this, [this]() {
+    connect(m_smc, &nt::SystemMediaControls::playPauseRequested, this, [this, shortsSession]() {
+        if (shortsSession())
+            return;
         if (m_player.isActive())
             m_player.playPause();
     });
-    connect(m_smc, &nt::SystemMediaControls::stopRequested, this, [this]() {
+    connect(m_smc, &nt::SystemMediaControls::stopRequested, this, [this, shortsSession]() {
+        if (shortsSession())
+            return;
         resetShortsState();
         if (m_player.isActive())
             m_player.stop();
     });
-    connect(m_smc, &nt::SystemMediaControls::nextRequested, this, [this]() {
+    connect(m_smc, &nt::SystemMediaControls::nextRequested, this, [this, shortsSession]() {
+        if (shortsSession())
+            return;
         if (m_player.isActive()
             && (m_player.hasNext() || m_player.shortsCanRequestNext()))
             m_player.next();
     });
-    connect(m_smc, &nt::SystemMediaControls::previousRequested, this, [this]() {
+    connect(m_smc, &nt::SystemMediaControls::previousRequested, this, [this, shortsSession]() {
+        if (shortsSession())
+            return;
         if (m_player.isActive())
             m_player.previous();
     });
-    connect(m_smc, &nt::SystemMediaControls::seekRequested, this, [this](qint64 posMs) {
+    connect(m_smc, &nt::SystemMediaControls::seekRequested, this, [this, shortsSession](qint64 posMs) {
+        if (shortsSession())
+            return;
         if (m_player.isActive())
             m_player.seek(posMs / 1000.0);
     });
-    connect(m_smc, &nt::SystemMediaControls::seekRelativeRequested, this, [this](qint64 offsetMs) {
+    connect(m_smc, &nt::SystemMediaControls::seekRelativeRequested, this, [this, shortsSession](qint64 offsetMs) {
+        if (shortsSession())
+            return;
         if (m_player.isActive())
             m_player.seek(m_player.position() + offsetMs / 1000.0);
     });
     connect(m_smc, &nt::SystemMediaControls::volumeRequested, this, [this](double percent) {
         m_player.setVolume(percent);
     });
-    connect(m_smc, &nt::SystemMediaControls::shuffleRequested, this, [this](bool on) {
+    connect(m_smc, &nt::SystemMediaControls::shuffleRequested, this, [this, shortsSession](bool on) {
+        if (shortsSession())
+            return;
         m_player.setShuffle(on);
         if (m_smc)
             m_smc->setModes(m_player.shuffle(), m_player.repeat());
     });
-    connect(m_smc, &nt::SystemMediaControls::repeatRequested, this, [this](bool on) {
+    connect(m_smc, &nt::SystemMediaControls::repeatRequested, this, [this, shortsSession](bool on) {
+        if (shortsSession())
+            return;
         m_player.setRepeat(on);
         if (m_smc)
             m_smc->setModes(m_player.shuffle(), m_player.repeat());
@@ -1817,14 +1859,14 @@ void MainWindow::setupSystemMedia()
         updateSystemMedia();
     });
     connect(&m_player, &PlayerController::queueChanged, this, [this]() {
-        if (m_smc)
+        if (m_smc && !m_player.shortsSession())
             m_smc->setCapabilities(
                 m_player.hasNext() || m_player.shortsCanRequestNext(),
                 m_player.previousAvailable(),
                 m_player.isActive() && m_player.duration() > 0);
     });
     connect(&m_player, &PlayerController::positionChanged, this, [this](double pos, double dur) {
-        if (m_smc) {
+        if (m_smc && !m_player.shortsSession()) {
             m_smc->setPosition(static_cast<qint64>(pos * 1000.0),
                                static_cast<qint64>(dur * 1000.0));
             m_smc->setCapabilities(
@@ -1848,6 +1890,17 @@ void MainWindow::updateSystemMedia()
 {
     if (!m_smc)
         return;
+    if (!videoKeepsBackgroundSession(m_player.shortsSession())) {
+        // Shorts are not published to the OS media controls: no track, no
+        // progress and no transport for them, so the desktop widget, the
+        // hardware media keys and the Bluetooth buttons behave as if nothing
+        // were playing (the phone app does the same).
+        m_smc->setStatus(nt::MediaPlayback::Stopped);
+        m_smc->setTrack(QString(), QString(), QString(), 0);
+        m_smc->setPosition(0, 0);
+        m_smc->setCapabilities(false, false, false);
+        return;
+    }
     const VideoInfo cur = m_player.current();
     const qint64 durMs = static_cast<qint64>(m_player.duration() * 1000.0);
     m_smc->setTrack(cur.title, cur.channel, cur.thumbnailUrl, durMs);
@@ -2294,10 +2347,25 @@ void MainWindow::updateDownloadPlaybackState()
     m_downloadManager->setPlaybackActive(realtime);
 }
 
+namespace {
+// Visibility rule of the mini player: it exists for a normal video that is
+// still playing after leaving the Player page. Shorts never detach (they stop
+// with their surface, see the page change handler and updateMiniPlayer).
+bool miniPlayerShouldShow(bool active, bool onPlayerPage, bool shortsSession)
+{
+    return active && !onPlayerPage
+           && videoKeepsBackgroundSession(shortsSession);
+}
+} // namespace
+
 void MainWindow::updateMiniPlayer()
 {
     const bool watching = m_pages && m_pages->currentIndex() == 3;
-    const bool show = m_player.isActive() && !watching;
+    // Shorts never detach to the mini player (the phone app does not do it
+    // either): leaving the vertical player stops them, see the page change
+    // handler in setup*().
+    const bool show = miniPlayerShouldShow(m_player.isActive(), watching,
+                                           m_player.shortsSession());
     NT_DEBUG("E2E miniPlayer wall=%lld show=%d page=%d active=%d phase=%s\n",
              static_cast<long long>(m_elapsed.elapsed()),
              show ? 1 : 0, m_pages ? m_pages->currentIndex() : -1,
@@ -3980,6 +4048,20 @@ bool MainWindow::shortsTabSelfTest()
               && !window.m_player.shortsCanRequestNext()
               && !window.m_player.shortsCanRequestPrev(),
           "stop() limpia la sesion Shorts");
+
+    // 4b. Shorts never detach to the mini player nor to the OS media session:
+    // leaving the vertical player stops them (models.h rule + the mini player
+    // visibility formula, checked without touching the network).
+    check(!miniPlayerShouldShow(true, false, true),
+          "un Short activo no se muestra en el mini player");
+    check(miniPlayerShouldShow(true, false, false),
+          "un video normal activo si se muestra en el mini player");
+    check(!miniPlayerShouldShow(true, true, false),
+          "en la pagina del reproductor no hay mini player");
+    check(!videoKeepsBackgroundSession(true),
+          "un Short no se publica en los controles multimedia");
+    check(videoKeepsBackgroundSession(false),
+          "un video normal si se publica en los controles multimedia");
 
     // 5. Endless feed fallback selection (SOFT_REFRESH -> re-seed -> bounded stop).
     window.m_shortsFeedMode = true;

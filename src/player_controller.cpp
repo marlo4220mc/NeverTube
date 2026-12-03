@@ -692,6 +692,13 @@ bool shortsSessionSelfTest()
     check(shouldRequestShortsNext(true, true, false),
           "en sesion cargando y sin siguiente se pide Siguiente");
 
+    // Shorts do not outlive their surface: no mini player and no OS media
+    // session, unlike a normal video (models.h).
+    check(!videoKeepsBackgroundSession(true),
+          "un Short no pasa al mini player ni a la sesion multimedia");
+    check(videoKeepsBackgroundSession(false),
+          "un video normal conserva mini player y sesion multimedia");
+
     PlayerController pc(nullptr, nullptr, nullptr);
     VideoInfo s1;
     s1.id = QStringLiteral("SHORT_CUR_1");
