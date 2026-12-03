@@ -200,6 +200,9 @@ private:
     // arriving late, for a video already replaced).
     bool isCurrentVideo(const QString &videoId) const;
     void showPlaylistMenu();
+    // Same "Añadir a playlist" menu, anchored to an arbitrary button (the
+    // Shorts side column). `anchor` null falls back to m_playlistBtn/cursor.
+    void showPlaylistMenuAt(QWidget *anchor);
     // Options menu ("⋯") of an "A continuación" row: "Quitar de la
     // cola" (Remove from queue; not offered for the video being played) plus the
     // standard actions shared with the other row-bearing surfaces.
@@ -365,11 +368,15 @@ private:
     QPushButton *m_shortsChannelBtn = nullptr;
     QLabel *m_shortsTitle = nullptr;
     QLabel *m_shortsMeta = nullptr;
+    QPushButton *m_shortsSubBtn = nullptr;
     QWidget *m_shortsSide = nullptr;
     QPushButton *m_shortsPrevBtn = nullptr;
     QPushButton *m_shortsNextBtn = nullptr;
     QPushButton *m_shortsLikeBtn = nullptr;
     QPushButton *m_shortsDislikeBtn = nullptr;
+    QPushButton *m_shortsShareBtn = nullptr;
+    QPushButton *m_shortsSaveBtn = nullptr;
+    QPushButton *m_shortsMuteBtn = nullptr;
     QPushButton *m_shortsRefreshBtn = nullptr;
     QWidget *m_shortsBusy = nullptr;
     QLabel *m_shortsBusyText = nullptr;

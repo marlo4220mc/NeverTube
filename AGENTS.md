@@ -1176,6 +1176,20 @@ the transport disabled while the session is a Shorts one). The mini player
 visibility formula is `miniPlayerShouldShow()` in `mainwindow.cpp`. Both are
 checked by `--selftest-shorts-session` and `--selftest-shorts-tab`.
 
+Over each Short the page paints its own chrome (`WatchPage::setShortsMode`):
+a translucent info card at the bottom left with the channel, the title, the
+views/date and a **Suscribirse** button, and an action column on the right
+with **Anterior**, **Siguiente**, **Me gusta**, **No me gusta**,
+**Compartir**, **Guardar en playlist**, **Silencio** and **Actualizar** (the
+last one only for the Shorts tab's reel feed). Subscribe writes to the same
+`SubscriptionsRepo` as the channel page and the normal Watch page (same
+`subscribed` QSS property, compact `#shortsSubscribe` style); share copies the
+canonical `https://www.youtube.com/shorts/<id>` URL (pure `shortsShareUrl()` in
+`models.h`); save opens the standard "Añadir a playlist" menu anchored to its
+button; mute toggles `PlayerController` and persists the setting. The column is
+clamped to the video area so it never overflows on short windows.
+`--selftest-shorts-tab` checks the four buttons, the mute toggle and the URL.
+
 ## "A continuación" mode (queue seeding)
 
 The seeding mode is chosen with `NEVERTUBE_NEXT_MODE`:

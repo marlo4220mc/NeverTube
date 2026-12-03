@@ -141,3 +141,10 @@ constexpr bool videoKeepsBackgroundSession(bool shortsSession) noexcept
 {
     return !shortsSession;
 }
+
+// Canonical share URL of a Short. Pure so the overlay button and its selftest
+// cannot drift apart.
+inline QString shortsShareUrl(const QString &videoId)
+{
+    return QStringLiteral("https://www.youtube.com/shorts/") + videoId;
+}

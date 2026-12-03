@@ -4010,6 +4010,38 @@ bool MainWindow::shortsTabSelfTest()
         check(refreshBtn && !refreshBtn->isVisible(),
               "fuera del feed de Shorts se oculta Actualizar");
 
+        // Shorts overlay actions: subscribe, share, save to playlist and mute.
+        QPushButton *shortsSub = watch->findChild<QPushButton *>(
+            QStringLiteral("shortsSubscribe"));
+        check(shortsSub != nullptr, "boton Suscribirse existe en Shorts");
+        auto findShortAct = [watch](const char *action) -> QPushButton * {
+            for (QPushButton *b : watch->findChildren<QPushButton *>(
+                     QStringLiteral("shortsSideBtn"))) {
+                if (b->property("shortsAction").toString()
+                    == QLatin1String(action))
+                    return b;
+            }
+            return nullptr;
+        };
+        QPushButton *shareBtn = findShortAct("share");
+        QPushButton *saveBtn = findShortAct("save");
+        QPushButton *muteBtn = findShortAct("mute");
+        check(shareBtn != nullptr, "accion Compartir existe en Shorts");
+        check(saveBtn != nullptr, "accion Guardar en playlist existe en Shorts");
+        check(muteBtn != nullptr, "accion Silencio existe en Shorts");
+        check(!shareBtn->toolTip().isEmpty()
+                  && !shortsSub->text().isEmpty(),
+              "acciones de Shorts traen texto/tooltip");
+        const bool wasMuted = window.m_player.muted();
+        if (muteBtn)
+            muteBtn->click();
+        check(window.m_player.muted() != wasMuted,
+              "Silencio alterna el mute del reproductor");
+        if (muteBtn)
+            muteBtn->click();
+        check(window.m_player.muted() == wasMuted,
+              "Silencio se restaura al segundo toque");
+
         watch->setShortsStatus(nt::tr("shorts.loading"), false);
         QCoreApplication::processEvents();
         check(busy && busy->isVisible() && retry && !retry->isVisible(),
@@ -4062,6 +4094,9 @@ bool MainWindow::shortsTabSelfTest()
           "un Short no se publica en los controles multimedia");
     check(videoKeepsBackgroundSession(false),
           "un video normal si se publica en los controles multimedia");
+    check(shortsShareUrl(QStringLiteral("abc123XYZ_-"))
+              == QLatin1String("https://www.youtube.com/shorts/abc123XYZ_-"),
+          "la URL de compartir de un Short es la de /shorts/");
 
     // 5. Endless feed fallback selection (SOFT_REFRESH -> re-seed -> bounded stop).
     window.m_shortsFeedMode = true;

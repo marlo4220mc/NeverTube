@@ -1211,6 +1211,16 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
     m_shortsMeta = new QLabel(m_shortsInfo);
     m_shortsMeta->setObjectName(QStringLiteral("shortsMeta"));
     siLay->addWidget(m_shortsMeta);
+    // Subscribe in the Short itself: same source of truth as the channel page
+    // and the normal Watch page (SubscriptionsRepo), same `subscribed` QSS
+    // property, compact variant of #subscribe.
+    m_shortsSubBtn = new QPushButton(nt::tr("channel.subscribe"), m_shortsInfo);
+    m_shortsSubBtn->setObjectName(QStringLiteral("shortsSubscribe"));
+    m_shortsSubBtn->setCursor(Qt::PointingHandCursor);
+    m_shortsSubBtn->setFocusPolicy(Qt::NoFocus);
+    m_shortsSubBtn->setProperty("subscribed", false);
+    m_shortsSubBtn->setMaximumWidth(150);
+    siLay->addWidget(m_shortsSubBtn, 0, Qt::AlignLeft);
     m_shortsInfo->hide();
 
     m_shortsSide = new QWidget(this);
@@ -1239,6 +1249,24 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
                                   "watch.like");
     m_shortsDislikeBtn = makeSideBtn(nt::icon(nt::Icon::ThumbDown, nt::kMuted, 22),
                                      "watch.dislike");
+    m_shortsShareBtn = makeSideBtn(nt::icon(nt::Icon::Share, nt::kText, 22),
+                                   "row.share");
+    m_shortsShareBtn->setProperty("shortsAction", QStringLiteral("share"));
+    m_shortsSaveBtn = makeSideBtn(nt::icon(nt::Icon::ListAdd, nt::kText, 22),
+                                  "player.addToPlaylist");
+    m_shortsSaveBtn->setProperty("shortsAction", QStringLiteral("save"));
+    // Mute uses the player glyphs (speaker on/off), not the generic icon set.
+    m_shortsMuteBtn = new QPushButton(m_shortsSide);
+    m_shortsMuteBtn->setObjectName(QStringLiteral("shortsSideBtn"));
+    m_shortsMuteBtn->setFixedSize(44, 44);
+    m_shortsMuteBtn->setIconSize(QSize(22, 22));
+    m_shortsMuteBtn->setIcon(nt::playerIcon(nt::PlayerIcon::Volume, nt::kText, 22));
+    m_shortsMuteBtn->setCursor(Qt::PointingHandCursor);
+    m_shortsMuteBtn->setFocusPolicy(Qt::NoFocus);
+    m_shortsMuteBtn->setProperty("shortsAction", QStringLiteral("mute"));
+    nt::bindTooltip(m_shortsMuteBtn, "player.mute");
+    nt::bindAccessibleName(m_shortsMuteBtn, "player.mute");
+    sideLay->addWidget(m_shortsMuteBtn);
     m_shortsRefreshBtn = makeSideBtn(nt::icon(nt::Icon::Refresh, nt::kText, 22),
                                      "shorts.refresh");
     m_shortsRefreshBtn->setProperty("shortsAction", QStringLiteral("refresh"));
@@ -1296,6 +1324,37 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
         if (m_disliked)
             m_liked = false;
         updateActionButtons();
+    });
+    connect(m_shortsSubBtn, &QPushButton::clicked, this, [this]() {
+        const VideoInfo v = m_player->current();
+        if (v.channelId.isEmpty())
+            return;
+        updateSubscription(v, !m_subs->isSubscribed(v.channelId));
+        updateShortsInfo();
+    });
+    connect(m_shortsShareBtn, &QPushButton::clicked, this, [this]() {
+        const VideoInfo v = m_player->current();
+        if (v.id.isEmpty())
+            return;
+        // Same clipboard copy as the normal action bar ("Enlace copiado"),
+        // pointed at the Shorts URL.
+        const QString url = shortsShareUrl(v.id);
+        QGuiApplication::clipboard()->setText(url);
+        QToolTip::showText(m_shortsShareBtn->mapToGlobal(QPoint(0, 0)),
+                           nt::tr("row.linkCopied"), m_shortsShareBtn);
+    });
+    connect(m_shortsSaveBtn, &QPushButton::clicked, this,
+            [this]() { showPlaylistMenuAt(m_shortsSaveBtn); });
+    connect(m_shortsMuteBtn, &QPushButton::clicked, this, [this]() {
+        m_player->toggleMute();
+        if (m_settings) {
+            m_settings->set(QStringLiteral("volume"),
+                            QString::number(int(m_player->volume())));
+            m_settings->set(QStringLiteral("volume_muted"),
+                            m_player->muted() ? QStringLiteral("1")
+                                              : QStringLiteral("0"));
+        }
+        updateShortsInfo();
     });
     connect(retry, &QPushButton::clicked, this,
             &WatchPage::shortsRetryRequested);
@@ -1741,6 +1800,22 @@ void WatchPage::updateShortsInfo()
     };
     paint(m_shortsLikeBtn, nt::Icon::Thumb, m_liked);
     paint(m_shortsDislikeBtn, nt::Icon::ThumbDown, m_disliked);
+    if (m_shortsMuteBtn) {
+        m_shortsMuteBtn->setIcon(nt::playerIcon(
+            m_player->muted() ? nt::PlayerIcon::Muted : nt::PlayerIcon::Volume,
+            nt::kText, 22));
+    }
+    if (m_shortsSubBtn) {
+        const bool subscribed = !v.channelId.isEmpty()
+                                && m_subs->isSubscribed(v.channelId);
+        m_shortsSubBtn->setVisible(!v.channelId.isEmpty());
+        m_shortsSubBtn->setText(subscribed ? nt::tr("channel.subscribed")
+                                           : nt::tr("channel.subscribe"));
+        m_shortsSubBtn->setProperty("subscribed", subscribed);
+        m_shortsSubBtn->style()->unpolish(m_shortsSubBtn);
+        m_shortsSubBtn->style()->polish(m_shortsSubBtn);
+        m_shortsSubBtn->update();
+    }
     if (m_shortsRefreshBtn) {
         m_shortsRefreshBtn->setVisible(m_shortsRefreshEnabled);
         m_shortsRefreshBtn->setIcon(
@@ -1780,8 +1855,11 @@ void WatchPage::positionShortsChrome()
     // Above the control bar (which sits at the bottom of the video).
     m_shortsInfo->setGeometry(area.x() + margin, infoY, infoW, infoH);
     const int sideH = m_shortsSide->sizeHint().height();
-    m_shortsSide->setGeometry(area.right() - 44 - margin,
-                              area.center().y() - sideH / 2, 44, sideH);
+    const int sideY = qBound(area.y() + margin,
+                             area.center().y() - sideH / 2,
+                             qMax(area.y() + margin,
+                                  area.bottom() - sideH - margin));
+    m_shortsSide->setGeometry(area.right() - 44 - margin, sideY, 44, sideH);
     if (m_shortsBusy) {
         m_shortsBusy->setGeometry(area);
         if (m_shortsBusy->isVisible())
@@ -1996,6 +2074,11 @@ void WatchPage::showQueueRowMenu(int index, const VideoInfo &video,
 
 void WatchPage::showPlaylistMenu()
 {
+    showPlaylistMenuAt(m_playlistBtn);
+}
+
+void WatchPage::showPlaylistMenuAt(QWidget *anchor)
+{
     if (!m_player->isActive())
         return;
     const VideoInfo v = m_player->current();
@@ -2026,9 +2109,8 @@ void WatchPage::showPlaylistMenu()
     });
     if (playlists.isEmpty() && !anyAdded)
         menu.addAction(nt::tr("watch.noPlaylists"))->setEnabled(false);
-    menu.exec(m_playlistBtn
-                  ? m_playlistBtn->mapToGlobal(QPoint(0, m_playlistBtn->height()))
-                  : QCursor::pos());
+    menu.exec(anchor ? anchor->mapToGlobal(QPoint(0, anchor->height()))
+                     : QCursor::pos());
 }
 
 // Player "New playlist": nt::inputText, the SAME dialog used by

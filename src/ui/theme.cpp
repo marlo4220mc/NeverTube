@@ -426,6 +426,18 @@ QPushButton#shortsChannel {
 QPushButton#shortsChannel:hover { color: @ACCENT@; }
 QLabel#shortsTitle { color: @TEXT@; font-size: 13px; background: transparent; }
 QLabel#shortsMeta { color: @METATEXT@; font-size: 11px; background: transparent; }
+/* Compact subscribe for the Shorts info card: the same accent/subscribed
+   states as #subscribe, sized to sit under the title. */
+QPushButton#shortsSubscribe {
+    background: @ACCENT@; border: 1px solid rgba(255,255,255,38);
+    border-radius: 13px; padding: 0 14px; min-height: 26px;
+    color: #FFFFFF; font-weight: 600; font-size: 12px;
+}
+QPushButton#shortsSubscribe:hover { background: @ACCENT_HOVER@; }
+QPushButton#shortsSubscribe[subscribed="true"] {
+    background: @BORDER@; border-color: @BORDER@; color: @TEXT@;
+}
+QPushButton#shortsSubscribe[subscribed="true"]:hover { background: @SELECTION@; }
 QPushButton#shortsSideBtn {
     background: #1F1F1F; border: 1px solid @BORDER@; border-radius: 22px;
 }
