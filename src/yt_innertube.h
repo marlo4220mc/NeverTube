@@ -209,14 +209,16 @@ public slots:
     {
         return !m_reelPrevContinuation.isEmpty();
     }
+    bool shortsFeedHasRefresh() const
+    {
+        return !m_reelRefreshContinuation.isEmpty();
+    }
     QString shortsFeedSoftRefreshToken() const
     {
         return m_reelSoftRefreshContinuation;
     }
-    bool shortsFeedInFlight() const
-    {
-        return m_reelInFlight || m_reelPending;
-    }
+    bool shortsFeedInFlight() const { return m_reelInFlight; }
+    bool shortsFeedPending() const { return m_reelPending; }
     // True when a NEXT/PREV continuation exists and either nothing is in
     // flight or only a lower-priority SoftRefresh is in flight (preempted,
     // matching ReelSequenceController in the Android client).
@@ -640,6 +642,8 @@ private:
     // the exact request. Empty gap pages are followed up to kReelEmptyPages.
     bool m_reelInFlight = false;
     bool m_reelPending = false;
+    bool m_reelRefreshPending = false;
+    quint64 m_reelRequestGeneration = 0;
     bool m_reelVisitorRetried = false;
     ShortsFeedKind m_reelRequestKind = ShortsFeedKind::Seed;
     QString m_reelRequestToken;

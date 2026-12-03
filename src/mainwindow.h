@@ -265,6 +265,7 @@ private:
     bool m_shortsFeedMode = false;
     bool m_pendingShortsFeed = false;
     int m_shortsFeedDupPages = 0;
+    int m_shortsSingleEntryPages = 0;
     int m_shortsFallbackStage = 0;
     QString m_shortsChannelId;
     QString m_shortsLastCurrentId;

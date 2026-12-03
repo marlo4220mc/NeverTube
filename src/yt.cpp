@@ -489,9 +489,19 @@ bool Yt::shortsFeedHasPrev() const
     return m_innertube.shortsFeedHasPrev();
 }
 
+bool Yt::shortsFeedHasRefresh() const
+{
+    return m_innertube.shortsFeedHasRefresh();
+}
+
 bool Yt::shortsFeedInFlight() const
 {
     return m_innertube.shortsFeedInFlight();
+}
+
+bool Yt::shortsFeedPending() const
+{
+    return m_innertube.shortsFeedPending();
 }
 
 bool Yt::shortsFeedCanRequestMore() const

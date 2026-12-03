@@ -1154,7 +1154,10 @@ MainWindow::MainWindow(QWidget *parent)
                     const QString curId = m_player.current().id;
                     if (curId != m_shortsLastCurrentId) {
                         m_shortsLastCurrentId = curId;
-                        m_shortsFallbackStage = 0;
+                        if (m_shortsFallbackStage >= 2) {
+                            m_shortsFallbackStage = 0;
+                            m_shortsUsedSoftTokens.clear();
+                        }
                     }
                     requestMoreShortsFeed();
                 }
@@ -1259,7 +1262,8 @@ MainWindow::MainWindow(QWidget *parent)
                         m_player.previousTrack();
                     return;
                 }
-                if (!feedAlive || kind == Innertube::ShortsFeedKind::Refresh) {
+                if (!feedAlive || kind == Innertube::ShortsFeedKind::Seed
+                    || kind == Innertube::ShortsFeedKind::Refresh) {
                     if (m_currentTab != 3) {
                         // User navigated away while the initial feed was
                         // loading: do not start playing audio in the background.
@@ -1286,6 +1290,7 @@ MainWindow::MainWindow(QWidget *parent)
                     NT_DEBUG("E2E shorts tab feed first page n=%d prev=%d\n",
                              int(videos.size()), int(prevVideos.size()));
                     m_shortsFeedDupPages = 0;
+                    m_shortsSingleEntryPages = 0;
                     m_shortsFallbackStage = 0;
                     m_shortsUsedSoftTokens.clear();
                     m_shortsSeen.clear();
@@ -1293,7 +1298,8 @@ MainWindow::MainWindow(QWidget *parent)
                         m_shortsSeen.insert(v.id);
                     m_shortsLastCurrentId = combined.at(startIdx).id;
                     m_player.playQueue(combined, startIdx);
-                    m_player.setShortsPrevAvailable(hasPrev);
+                    m_player.setShortsPrevAvailable(hasPrev
+                                                    || !prevVideos.isEmpty());
                     m_player.setShortsLoading(canExtendShortsFeed());
                     if (m_watch) {
                         m_watch->setShortsMode(true);
@@ -1313,7 +1319,7 @@ MainWindow::MainWindow(QWidget *parent)
                     }
                 }
                 m_player.appendVideos(fresh);
-                if (hasPrev)
+                if (hasPrev || m_yt->shortsFeedHasPrev())
                     m_player.setShortsPrevAvailable(true);
                 const bool advance = m_shortsAdvancePending;
                 m_shortsAdvancePending = false;
@@ -1324,20 +1330,41 @@ MainWindow::MainWindow(QWidget *parent)
                 if (m_watch)
                     m_watch->setShortsStatus(QString());
                 if (!fresh.isEmpty()) {
-                    m_shortsFeedDupPages = 0;
-                    m_shortsFallbackStage = 0;
+                    const bool singleEntryNext =
+                        kind == Innertube::ShortsFeedKind::Next
+                        && videos.size() == 1 && hasMore;
+                    if (!singleEntryNext) {
+                        m_shortsFeedDupPages = 0;
+                        m_shortsFallbackStage = 0;
+                    }
+                    m_shortsSingleEntryPages = singleEntryNext
+                        ? m_shortsSingleEntryPages + 1 : 0;
                     m_player.setShortsLoading(canExtendShortsFeed());
                     if (advance)
                         m_player.next();
-                    else
+                    if (singleEntryNext && m_shortsSingleEntryPages <= 3
+                        && m_yt->shortsFeedCanRequestMore()) {
+                        NT_DEBUG("E2E shorts tab singleton next=%d chaining=1\n",
+                                 m_shortsSingleEntryPages);
+                        m_player.setShortsLoading(true);
+                        m_yt->shortsFeedMore();
+                    } else {
+                        if (singleEntryNext) {
+                            NT_DEBUG("E2E shorts tab singleton next=%d chaining=0\n",
+                                     m_shortsSingleEntryPages);
+                        }
                         requestMoreShortsFeed();
+                    }
                     return;
                 }
                 if (kind == Innertube::ShortsFeedKind::Next && hasMore
-                    && m_yt->shortsFeedHasMore() && m_shortsFeedDupPages < 3) {
+                    && m_yt->shortsFeedHasMore()
+                    && fresh.isEmpty() && m_shortsFeedDupPages < 3) {
                     // A continuation page can repeat already-seen Shorts: keep
-                    // asking (bounded) and preserve any pending advance.
-                    ++m_shortsFeedDupPages;
+                    // asking. YouTube's controller follows a singleton NEXT;
+                    // the duplicate-page counter separately bounds cycles.
+                    if (fresh.isEmpty())
+                        ++m_shortsFeedDupPages;
                     m_shortsAdvancePending = advance;
                     m_player.setShortsLoading(true);
                     m_yt->shortsFeedMore();
@@ -2554,6 +2581,7 @@ void MainWindow::resetShortsState()
     m_shortsFeedMode = false;
     m_pendingShortsFeed = false;
     m_shortsFeedDupPages = 0;
+    m_shortsSingleEntryPages = 0;
     m_shortsFallbackStage = 0;
     m_shortsChannelId.clear();
     m_shortsLastCurrentId.clear();
@@ -2715,10 +2743,12 @@ void MainWindow::requestMoreShortsFeed()
         m_player.setShortsLoading(canExtendShortsFeed());
         return;
     }
-    if (m_yt->shortsFeedInFlight()) {
+    if (m_yt->shortsFeedPending()) {
         m_player.setShortsLoading(true);
         return;
     }
+    if (m_yt->shortsFeedInFlight())
+        return;
     if (m_yt->shortsFeedCanRequestMore()) {
         m_player.setShortsLoading(true);
         m_yt->shortsFeedMore();
@@ -3971,6 +4001,22 @@ bool MainWindow::shortsTabSelfTest()
     window.m_shortsFallbackStage = 2;
     check(!window.canExtendShortsFeed(),
           "agotados softRefresh y reseed el feed se detiene acotado");
+    window.m_shortsFeedDupPages = 0;
+    window.m_shortsSingleEntryPages = 0;
+    const auto shouldChain = [&window](int count, bool more) {
+        if (count == 1 && more) {
+            ++window.m_shortsSingleEntryPages;
+            return window.m_shortsSingleEntryPages <= 3;
+        }
+        window.m_shortsSingleEntryPages = 0;
+        return false;
+    };
+    check(shouldChain(1, true) && shouldChain(1, true)
+              && shouldChain(1, true) && !shouldChain(1, true),
+          "paginacion encadena singleton NEXT hasta el limite acotado");
+    window.m_shortsSingleEntryPages = 0;
+    check(!shouldChain(2, true) && window.m_shortsSingleEntryPages == 0,
+          "pagina de varios Shorts reinicia el contador singleton");
     window.resetShortsState();
     window.m_player.stop();
 

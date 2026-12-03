@@ -70,7 +70,9 @@ public:
     void shortsFeedReseed(const QString &seedVideoId);
     bool shortsFeedHasMore() const;
     bool shortsFeedHasPrev() const;
+    bool shortsFeedHasRefresh() const;
     bool shortsFeedInFlight() const;
+    bool shortsFeedPending() const;
     bool shortsFeedCanRequestMore() const;
     bool shortsFeedCanRequestPrev() const;
     QString shortsFeedSoftRefreshToken() const;
