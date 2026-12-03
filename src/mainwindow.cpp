@@ -2812,11 +2812,20 @@ void MainWindow::requestMoreShortsFeed()
         return;
     }
     if (m_yt->shortsFeedPending()) {
+        // A swipe outranks a background refresh still waiting for
+        // visitorData: Innertube takes the queued request over.
+        if (m_shortsAdvancePending)
+            m_yt->shortsFeedMore();
         m_player.setShortsLoading(true);
         return;
     }
-    if (m_yt->shortsFeedInFlight())
+    if (m_yt->shortsFeedInFlight()) {
+        // Same priority while a page is already on the wire: only a
+        // lower-priority kind is aborted by fetchShortsFeedMore().
+        if (m_shortsAdvancePending)
+            m_yt->shortsFeedMore();
         return;
+    }
     if (m_yt->shortsFeedCanRequestMore()) {
         m_player.setShortsLoading(true);
         m_yt->shortsFeedMore();

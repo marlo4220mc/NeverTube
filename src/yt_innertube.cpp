@@ -3543,18 +3543,23 @@ Innertube::ShortsFeedPage Innertube::parseShortsFeedPage(const QJsonObject &root
     return page;
 }
 
+bool Innertube::shortsFeedKindPreemptible(ShortsFeedKind kind)
+{
+    return kind == ShortsFeedKind::SoftRefresh;
+}
+
 bool Innertube::canContinueShortsFeed() const
 {
     return !m_reelContinuation.isEmpty() && !m_reelPending
            && (!m_reelInFlight
-               || m_reelRequestKind == ShortsFeedKind::SoftRefresh);
+               || shortsFeedKindPreemptible(m_reelRequestKind));
 }
 
 bool Innertube::canPrevShortsFeed() const
 {
     return !m_reelPrevContinuation.isEmpty() && !m_reelPending
            && (!m_reelInFlight
-               || m_reelRequestKind == ShortsFeedKind::SoftRefresh);
+               || shortsFeedKindPreemptible(m_reelRequestKind));
 }
 
 void Innertube::fetchShortsFeed(const QString &seedVideoId)
@@ -3590,15 +3595,25 @@ void Innertube::fetchShortsFeed(const QString &seedVideoId)
 
 void Innertube::fetchShortsFeedMore()
 {
-    if (!canContinueShortsFeed()) {
+    // A swipe outranks a REFRESH still waiting for visitorData: the tokens of
+    // the current sequence are kept by refreshShortsFeed() precisely so this
+    // gesture can take the queued request's place instead of being ignored
+    // until the visitor POST lands.
+    const bool takeover =
+        m_reelPending && m_reelRefreshPending && !m_reelContinuation.isEmpty();
+    if (!takeover && !canContinueShortsFeed()) {
         NT_DEBUG("E2E innertube shortsFeed more ignorada\n");
         return;
     }
-    if (m_reelInFlight && m_reelRequestKind == ShortsFeedKind::SoftRefresh) {
+    if (m_reelInFlight && shortsFeedKindPreemptible(m_reelRequestKind)) {
+        // Real cancellation: the transport aborts the TLS socket, and the
+        // generation guard drops any late callback.
         m_reelHttp->abort();
         m_reelInFlight = false;
         ++m_reelRequestGeneration;
     }
+    if (takeover)
+        m_reelRefreshPending = false;
     m_reelRequestKind = ShortsFeedKind::Next;
     m_reelRequestToken = m_reelContinuation;
     m_reelRequestSeed.clear();
@@ -3609,20 +3624,25 @@ void Innertube::fetchShortsFeedMore()
         fetchVisitorData();
         return;
     }
+    m_reelPending = false;
     requestShortsFeed();
 }
 
 void Innertube::fetchShortsFeedPrev()
 {
-    if (!canPrevShortsFeed()) {
+    const bool takeover =
+        m_reelPending && m_reelRefreshPending && !m_reelPrevContinuation.isEmpty();
+    if (!takeover && !canPrevShortsFeed()) {
         NT_DEBUG("E2E innertube shortsFeed prev ignorada\n");
         return;
     }
-    if (m_reelInFlight && m_reelRequestKind == ShortsFeedKind::SoftRefresh) {
+    if (m_reelInFlight && shortsFeedKindPreemptible(m_reelRequestKind)) {
         m_reelHttp->abort();
         m_reelInFlight = false;
         ++m_reelRequestGeneration;
     }
+    if (takeover)
+        m_reelRefreshPending = false;
     m_reelRequestKind = ShortsFeedKind::Prev;
     m_reelRequestToken = m_reelPrevContinuation;
     m_reelRequestSeed.clear();
@@ -3633,6 +3653,7 @@ void Innertube::fetchShortsFeedPrev()
         fetchVisitorData();
         return;
     }
+    m_reelPending = false;
     requestShortsFeed();
 }
 
@@ -3644,8 +3665,10 @@ void Innertube::refreshShortsFeed()
         m_reelInFlight = false;
     }
     const QString refreshTok = m_reelRefreshContinuation;
-    m_reelContinuation.clear();
-    m_reelPrevContinuation.clear();
+    // m_reelContinuation/m_reelPrevContinuation are NOT cleared here: if this
+    // refresh ends up waiting for visitorData, a NEXT/PREV gesture can take
+    // its place with the tokens of the sequence still on screen. The response
+    // replaces them (Refresh branch of handleShortsFeed).
     m_reelRefreshContinuation.clear();
     m_reelSoftRefreshContinuation.clear();
     m_reelRequestKind = ShortsFeedKind::Refresh;
@@ -4127,6 +4150,57 @@ bool Innertube::shortsFeedSelfTest()
     tube.refreshShortsFeed();
     check(tube.m_reelPending && tube.m_reelRefreshPending,
           "Refresh sin visitorData queda pendiente como Refresh");
+    tube.m_reelPending = false;
+    tube.m_reelRefreshPending = false;
+    tube.m_visitorInFlight = false;
+    tube.m_visitorData = QStringLiteral("FRESH_VISITOR");
+    tube.m_visitorExpiresAt = QDateTime::currentSecsSinceEpoch() + 3600;
+
+    // Priority of the gesture: NEXT/PREV outrank a background refresh.
+    check(Innertube::shortsFeedKindPreemptible(ShortsFeedKind::SoftRefresh)
+              && !Innertube::shortsFeedKindPreemptible(ShortsFeedKind::Seed)
+              && !Innertube::shortsFeedKindPreemptible(ShortsFeedKind::Next)
+              && !Innertube::shortsFeedKindPreemptible(ShortsFeedKind::Prev)
+              && !Innertube::shortsFeedKindPreemptible(ShortsFeedKind::Refresh),
+          "solo un refresh de fondo es interrumpible por NEXT/PREV");
+    tube.m_reelPending = false;
+    tube.m_reelRefreshPending = false;
+    tube.m_reelContinuation = QStringLiteral("TOK_NEXT");
+    tube.m_reelPrevContinuation = QStringLiteral("TOK_PREV");
+    tube.m_reelInFlight = true;
+    tube.m_reelRequestKind = ShortsFeedKind::SoftRefresh;
+    check(tube.canContinueShortsFeed() && tube.canPrevShortsFeed(),
+          "NEXT/PREV disponibles con un soft refresh en vuelo");
+    const quint64 genBeforePreempt = tube.m_reelRequestGeneration;
+    tube.fetchShortsFeedMore();
+    check(tube.m_reelRequestKind == ShortsFeedKind::Next
+              && tube.m_reelRequestToken == QLatin1String("TOK_NEXT")
+              && tube.m_reelRequestGeneration == genBeforePreempt + 1
+              && tube.m_reelInFlight,
+          "NEXT aborta el soft refresh en vuelo y sale de inmediato");
+    tube.m_reelInFlight = false;
+    tube.m_reelHttp->abort();
+
+    // A REFRESH still waiting for visitorData keeps the cursors, so PREV can
+    // take its place instead of being ignored until the visitor POST lands.
+    tube.m_visitorInFlight = true;
+    tube.m_visitorData.clear();
+    tube.m_visitorExpiresAt = 0;
+    tube.m_reelPending = false;
+    tube.m_reelRefreshPending = false;
+    tube.m_reelInFlight = false;
+    tube.m_reelContinuation = QStringLiteral("KEEP_NEXT");
+    tube.m_reelPrevContinuation = QStringLiteral("KEEP_PREV");
+    tube.refreshShortsFeed();
+    check(tube.m_reelPending && tube.m_reelRefreshPending
+              && tube.m_reelContinuation == QLatin1String("KEEP_NEXT")
+              && tube.m_reelPrevContinuation == QLatin1String("KEEP_PREV"),
+          "un refresh pendiente conserva los cursores del feed");
+    tube.fetchShortsFeedPrev();
+    check(tube.m_reelRequestKind == ShortsFeedKind::Prev
+              && tube.m_reelRequestToken == QLatin1String("KEEP_PREV")
+              && !tube.m_reelRefreshPending && tube.m_reelPending,
+          "PREV toma el lugar del refresh pendiente de visitorData");
     tube.m_reelPending = false;
     tube.m_reelRefreshPending = false;
     tube.m_visitorInFlight = false;

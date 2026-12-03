@@ -226,6 +226,10 @@ public slots:
     // matching ReelSequenceController in the Android client).
     bool canContinueShortsFeed() const;
     bool canPrevShortsFeed() const;
+    // True for the kinds a user gesture may abort: SOFT_REFRESH (and a REFRESH
+    // still waiting for visitorData) run in the background while the reel
+    // plays, so NEXT/PREV take their place instead of waiting for them.
+    static bool shortsFeedKindPreemptible(ShortsFeedKind kind);
 
     // Pure helpers, also covered by --selftest-shorts-feed.
     //

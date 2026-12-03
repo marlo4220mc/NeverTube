@@ -1227,6 +1227,21 @@ for this would be dead weight (`m_likeCount` stays with the normal page).
 `--selftest-shorts-feed` checks the wire body, the unwrapping, the rejection of
 a foreign id / missing HLS and the feed parsing of both params.
 
+**The gestures outrank the background refresh.** The tab keeps the next page
+warm with continuations (`NEXT`), walks back with `PREV` and, when the sequence
+stalls or ends, falls back to `SOFT_REFRESH` (same token chain) and finally to a
+re-seed; `REFRESH` (Ctrl+R / F5 / the button) restarts the whole reel. A
+`NEXT`/`PREV` swipe must never wait for any of those: with a `SOFT_REFRESH` in
+flight the reel lane aborts it (`Ipv4Https::abort()` closes the TLS socket and
+the generation guard drops the late callback) and issues the gesture's request
+instead; the cursors of the sequence in flight are kept by `refreshShortsFeed()`
+so a `REFRESH` still waiting for `visitorData` can be displaced the same way
+(pure `shortsFeedKindPreemptible()` and `canContinueShortsFeed()` /
+`canPrevShortsFeed()`). `MainWindow::requestMoreShortsFeed` forwards the gesture
+to Innertube even while a page is pending or in flight, which is what makes the
+abort reachable. `--selftest-shorts-feed` covers the preemptible kinds, the
+in-flight abort and the pending-refresh takeover.
+
 ## "A continuación" mode (queue seeding)
 
 The seeding mode is chosen with `NEVERTUBE_NEXT_MODE`:
