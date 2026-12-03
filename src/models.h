@@ -31,6 +31,10 @@ struct VideoInfo
     // WEB Shorts lockups provide playerParams for the /player request. Empty
     // for regular videos and URLs; kept in-memory with the selected queue item.
     QString playerParams;
+    // Per-entry SOFT_REFRESH token from reel_watch_sequence (bmbn.aa in the
+    // Android client): refreshes the upcoming sequence from this Short when
+    // NEXT stalls or ends. Empty outside reel feeds.
+    QString softRefreshContinuation;
     // Playlist / mix the row belongs to (RD…, PL…, OLAK…): a mix does NOT have
     // a video id of its own in the modern layout, it has the id of the
     // playlist, so the row is only playable through it. Empty = plain video.

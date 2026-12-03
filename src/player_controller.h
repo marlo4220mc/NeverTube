@@ -33,16 +33,25 @@ public:
     void setShortsSession(bool enabled);
     bool shortsSession() const { return m_shortsSession; }
     void setShortsLoading(bool loading);
+    void setShortsPrevAvailable(bool available);
     void setCurrentPlayerParams(const QString &playerParams);
     bool shortsCanRequestNext() const
     {
         return shouldRequestShortsNext(m_shortsSession, m_shortsLoading,
                                        hasNext());
     }
+    bool shortsCanRequestPrev() const
+    {
+        return m_shortsSession && m_shortsPrevAvailable && !hasPrevious();
+    }
     // Appends videos at the end of the queue, skipping ids already present
     // (avoids repeating related videos already in the list). Emits
     // queueChanged() if anything was added. Does not touch the playing item.
     void appendVideos(const QVector<VideoInfo> &videos);
+    // Prepends videos before index 0 (PREV continuation of a reel sequence),
+    // skipping ids already present and shifting m_index / resume positions so
+    // the playing Short stays active without restarting.
+    void prependVideos(const QVector<VideoInfo> &videos);
     // Removes a video from the queue (the "⋯" options button of "A
     // continuación"). Does NOT accept the index of the playing video:
     // removing it would leave the queue pointing at the next one with the
@@ -112,7 +121,8 @@ public:
     bool previousAvailable() const
     {
         return m_index >= 0
-               && (hasPrevious() || m_position > kPrevRestartThreshold);
+               && (hasPrevious() || shortsCanRequestPrev()
+                   || m_position > kPrevRestartThreshold);
     }
     // "Anterior" threshold (seconds): past this much advance, the button goes
     // back to the start of the current video instead of jumping to the
@@ -181,6 +191,7 @@ signals:
     // arrows was not visible until the overlay re-appeared.
     void volumeChanged();
     void shortsNextRequested(const VideoInfo &current);
+    void shortsPrevRequested(const VideoInfo &current);
 
 private slots:
     void onPlayerState();
@@ -257,6 +268,7 @@ private:
     bool m_isLocalFile = false;
     bool m_shortsSession = false;
     bool m_shortsLoading = false;
+    bool m_shortsPrevAvailable = false;
     qlonglong m_pendingStartMs = 0;
     QTimer *m_flushTimer = nullptr;
     QTimer *m_prefetchTimer = nullptr;

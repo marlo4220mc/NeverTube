@@ -72,6 +72,22 @@ public:
     // the session. It does not touch in-flight requests nor the transport.
     void rotateSession();
 
+    enum class ShortsFeedKind {
+        Seed,
+        Next,
+        Prev,
+        Refresh,
+        SoftRefresh,
+    };
+    struct ShortsFeedPage {
+        QVector<VideoInfo> entries;
+        QVector<VideoInfo> prevEntries; // chronological order (oldest -> closest)
+        QString nextContinuation;
+        QString prevContinuation;
+        QString refreshContinuation;
+        QString softRefreshContinuation;
+    };
+
 public slots:
     // forceRefresh=true ignores and discards the video's session cache and repeats
     // the POST /player: the signed videoplayback URLs carry a per-request
@@ -175,22 +191,37 @@ public slots:
     // /youtubei/v1/reel/reel_watch_sequence with the WEB client. With a seed
     // (the Short being watched) the sequence continues from it; without it
     // YouTube serves the general feed. Every page arrives through
-    // shortsFeedReady(); fetchShortsFeedMore() asks for the continuation token
-    // and the UI appends it to the same queue. This is the "next videos"
-    // algorithm of the tab (the real sequence, not the channel's Shorts tab).
+    // shortsFeedReady(); fetchShortsFeedMore() asks for NEXT,
+    // fetchShortsFeedPrev() asks for PREV, refreshShortsFeed() asks for
+    // REFRESH (or a fresh cold feed), and softRefreshShortsFeed() /
+    // reseedShortsFeed() extend the sequence when NEXT stalls or ends.
     void fetchShortsFeed(const QString &seedVideoId = QString());
     void fetchShortsFeedMore();
+    void fetchShortsFeedPrev();
+    void refreshShortsFeed();
+    void softRefreshShortsFeed(const QString &token = QString());
+    void reseedShortsFeed(const QString &seedVideoId);
     bool shortsFeedHasContinuation() const
     {
         return !m_reelContinuation.isEmpty();
+    }
+    bool shortsFeedHasPrev() const
+    {
+        return !m_reelPrevContinuation.isEmpty();
+    }
+    QString shortsFeedSoftRefreshToken() const
+    {
+        return m_reelSoftRefreshContinuation;
     }
     bool shortsFeedInFlight() const
     {
         return m_reelInFlight || m_reelPending;
     }
-    // True only when a continuation exists and nothing is in flight (or
-    // waiting for a fresh visitorData): a second request would race the first.
+    // True when a NEXT/PREV continuation exists and either nothing is in
+    // flight or only a lower-priority SoftRefresh is in flight (preempted,
+    // matching ReelSequenceController in the Android client).
     bool canContinueShortsFeed() const;
+    bool canPrevShortsFeed() const;
 
     // Pure helpers, also covered by --selftest-shorts-feed.
     //
@@ -207,10 +238,9 @@ public slots:
     static QJsonObject reelSequenceBody(const QJsonObject &client,
                                         const QString &seedVideoId,
                                         const QString &continuation);
-    // Parser of a page: entries[].command.reelWatchEndpoint (videoId,
-    // playerParams, thumbnail) + continuationEndpoint.continuationCommand.token.
-    static QVector<VideoInfo> parseShortsFeedPage(const QJsonObject &root,
-                                                  QString *continuation);
+    // Parser of a page: entries[] + prevEntries[] (reversed to chronological
+    // order) + NEXT/PREV/REFRESH/SOFT_REFRESH continuation tokens.
+    static ShortsFeedPage parseShortsFeedPage(const QJsonObject &root);
     static bool shortsFeedSelfTest();
 
     // Video detail (title, channel, views, date, description and "me
@@ -306,9 +336,9 @@ signals:
                       const QVector<Suggestion> &suggestions);
     void channelTabReady(const QString &channelId, const QString &tab,
                          const QVector<VideoInfo> &videos, bool hasMore);
-    // Page of the Shorts feed (the Shorts tab and its continuations). hasMore
-    // = the response brought a continuation token.
-    void shortsFeedReady(const QVector<VideoInfo> &videos, bool hasMore);
+    // Page of the Shorts feed (the Shorts tab and its continuations).
+    void shortsFeedReady(const Innertube::ShortsFeedPage &page,
+                         Innertube::ShortsFeedKind kind);
     // Channel card (name, avatar, subscribers, description).
     void channelInfoReady(const ChannelInfo &channel);
     // Detail of the current video (translated title/description + likes) from the /next.
@@ -604,14 +634,20 @@ private:
     bool m_currentDetailInFlight = false;
     QString m_currentDetailVideoId;
 
-    // Shorts feed (reel_watch_sequence). m_reelContinuation is the token of
-    // the last page; m_reelSeed the Short the feed started from (empty = the
-    // general feed). A page with no entries but a token is followed once more
-    // (up to kReelEmptyPages) instead of ending the feed on the first gap.
+    // Shorts feed (reel_watch_sequence). Tracks the 4 continuation slots
+    // (NEXT, PREV, REFRESH, SOFT_REFRESH) plus the active request's kind,
+    // token and seed so visitorData retries and priority preemption preserve
+    // the exact request. Empty gap pages are followed up to kReelEmptyPages.
     bool m_reelInFlight = false;
     bool m_reelPending = false;
     bool m_reelVisitorRetried = false;
+    ShortsFeedKind m_reelRequestKind = ShortsFeedKind::Seed;
+    QString m_reelRequestToken;
+    QString m_reelRequestSeed;
     QString m_reelContinuation;
+    QString m_reelPrevContinuation;
+    QString m_reelRefreshContinuation;
+    QString m_reelSoftRefreshContinuation;
     QString m_reelSeed;
     int m_reelEmptyPages = 0;
     static constexpr int kReelEmptyPages = 3;

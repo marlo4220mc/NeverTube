@@ -124,6 +124,8 @@ Yt::Yt(QObject *parent)
     qRegisterMetaType<QVector<FormatInfo>>("QVector<FormatInfo>");
     qRegisterMetaType<StreamInfo>("StreamInfo");
     qRegisterMetaType<PlaylistInfo>("PlaylistInfo");
+    qRegisterMetaType<Innertube::ShortsFeedKind>("Innertube::ShortsFeedKind");
+    qRegisterMetaType<Innertube::ShortsFeedPage>("Innertube::ShortsFeedPage");
 
     // /next: direct forwarding from Innertube to the rest of the app.
     connect(&m_innertube, &Innertube::relatedReady, this,
@@ -164,13 +166,21 @@ Yt::Yt(QObject *parent)
     // reel sequence is all Shorts by construction; the guard keeps the
     // contract even if the renderer changes).
     connect(&m_innertube, &Innertube::shortsFeedReady, this,
-            [this](const QVector<VideoInfo> &videos, bool hasMore) {
-                QVector<VideoInfo> valid;
-                for (const VideoInfo &v : videos) {
-                    if (v.id.size() == 11 && v.isShort && !v.isPlaylistEntry())
-                        valid.append(v);
-                }
-                emit shortsFeedReady(valid, hasMore);
+            [this](const Innertube::ShortsFeedPage &page,
+                   Innertube::ShortsFeedKind kind) {
+                auto filterShorts = [](const QVector<VideoInfo> &src) {
+                    QVector<VideoInfo> valid;
+                    for (const VideoInfo &v : src) {
+                        if (v.id.size() == 11 && v.isShort
+                            && !v.isPlaylistEntry())
+                            valid.append(v);
+                    }
+                    return valid;
+                };
+                emit shortsFeedReady(filterShorts(page.entries),
+                                     filterShorts(page.prevEntries), kind,
+                                     m_innertube.shortsFeedHasContinuation(),
+                                     m_innertube.shortsFeedHasPrev());
             });
     connect(&m_innertube, &Innertube::videoDetailReady, this,
             [this](const VideoInfo &video, const QString &description,
@@ -449,9 +459,34 @@ void Yt::shortsFeedMore()
     m_innertube.fetchShortsFeedMore();
 }
 
+void Yt::shortsFeedPrev()
+{
+    m_innertube.fetchShortsFeedPrev();
+}
+
+void Yt::shortsFeedRefresh()
+{
+    m_innertube.refreshShortsFeed();
+}
+
+void Yt::shortsFeedSoftRefresh(const QString &token)
+{
+    m_innertube.softRefreshShortsFeed(token);
+}
+
+void Yt::shortsFeedReseed(const QString &seedVideoId)
+{
+    m_innertube.reseedShortsFeed(seedVideoId);
+}
+
 bool Yt::shortsFeedHasMore() const
 {
     return m_innertube.shortsFeedHasContinuation();
+}
+
+bool Yt::shortsFeedHasPrev() const
+{
+    return m_innertube.shortsFeedHasPrev();
 }
 
 bool Yt::shortsFeedInFlight() const
@@ -462,6 +497,16 @@ bool Yt::shortsFeedInFlight() const
 bool Yt::shortsFeedCanRequestMore() const
 {
     return m_innertube.canContinueShortsFeed();
+}
+
+bool Yt::shortsFeedCanRequestPrev() const
+{
+    return m_innertube.canPrevShortsFeed();
+}
+
+QString Yt::shortsFeedSoftRefreshToken() const
+{
+    return m_innertube.shortsFeedSoftRefreshToken();
 }
 
 void Yt::channelInfo(const QString &channelId)

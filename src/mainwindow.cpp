@@ -634,11 +634,7 @@ MainWindow::MainWindow(QWidget *parent)
             [this](const QString &key, const QString &filePath) {
         if (filePath.isEmpty())
             return;
-        m_shortsFeedMode = false;
-        m_pendingShortsFeed = false;
-        m_shortsChannelId.clear();
-        m_shortsMoreInFlight = false;
-        m_shortsAdvancePending = false;
+        resetShortsState();
         // The local file: the queue is replaced with it and the history is
         // NOT touched (a downloaded file is not a YouTube video).
         //
@@ -867,6 +863,8 @@ MainWindow::MainWindow(QWidget *parent)
             m_watch->setShortsStatus(nt::tr("shorts.loading"), false);
         m_yt->shortsFeed(QString());
     });
+    connect(m_watch, &WatchPage::shortsRefreshRequested, this,
+            &MainWindow::refreshShortsFeed);
 
     m_pages->addWidget(m_home);
     m_pages->addWidget(m_search);
@@ -1139,15 +1137,29 @@ MainWindow::MainWindow(QWidget *parent)
                 updateMiniPlayer();
                 updateDownloadPlaybackState();
                 m_home->setCurrentVideoId(m_player.current().id);
-                if (m_shortsFeedMode)
+                if (m_shortsFeedMode) {
+                    const QString curId = m_player.current().id;
+                    if (curId != m_shortsLastCurrentId) {
+                        m_shortsLastCurrentId = curId;
+                        m_shortsFallbackStage = 0;
+                    }
                     requestMoreShortsFeed();
+                }
                 // When the video changes, copy to the Home cache if needed
+            });
+    connect(&m_player, &PlayerController::shortsPrevRequested, this,
+            [this](const VideoInfo &) {
+                if (!m_shortsFeedMode || !m_player.shortsSession())
+                    return;
+                m_shortsPrevPending = true;
+                if (m_yt->shortsFeedCanRequestPrev())
+                    m_yt->shortsFeedPrev();
             });
     connect(&m_player, &PlayerController::shortsNextRequested, this,
             [this](const VideoInfo &current) {
                 if (m_shortsFeedMode) {
-                    // Shorts tab: the advance waits for the next page of the
-                    // reel sequence (or is dropped when the feed is over).
+                    // Shorts tab: the advance waits for the next page (or
+                    // soft-refresh / re-seed fallback) of the reel sequence.
                     m_shortsAdvancePending = true;
                     requestMoreShortsFeed();
                     return;
@@ -1205,45 +1217,81 @@ MainWindow::MainWindow(QWidget *parent)
                 m_shortsAdvancePending = false;
                 m_player.setShortsLoading(false);
             });
-    // Shorts tab: page of the reel feed (first page or a continuation).
+    // Shorts tab: page of the reel feed (Seed, Next, Prev, Refresh, SoftRefresh).
     connect(m_yt, &Yt::shortsFeedReady, this,
-            [this](const QVector<VideoInfo> &videos, bool hasMore) {
+            [this](const QVector<VideoInfo> &videos,
+                   const QVector<VideoInfo> &prevVideos,
+                   Innertube::ShortsFeedKind kind, bool hasMore, bool hasPrev) {
                 if (!m_shortsFeedMode)
                     return;
-                m_player.setShortsLoading(false);
                 const bool feedAlive = m_player.shortsSession()
                                        && m_player.isActive()
                                        && m_player.current().isShort;
-                if (!feedAlive) {
+                if (kind == Innertube::ShortsFeedKind::Prev) {
+                    QVector<VideoInfo> freshPrev;
+                    for (const VideoInfo &v : prevVideos) {
+                        if (!m_shortsSeen.contains(v.id)) {
+                            m_shortsSeen.insert(v.id);
+                            freshPrev.append(v);
+                        }
+                    }
+                    m_player.prependVideos(freshPrev);
+                    m_player.setShortsPrevAvailable(hasPrev);
+                    const bool goPrev = m_shortsPrevPending;
+                    m_shortsPrevPending = false;
+                    NT_DEBUG("E2E shorts tab prev n=%d fresh=%d hasPrev=%d\n",
+                             int(prevVideos.size()), int(freshPrev.size()),
+                             hasPrev ? 1 : 0);
+                    if (goPrev && !freshPrev.isEmpty())
+                        m_player.previousTrack();
+                    return;
+                }
+                if (!feedAlive || kind == Innertube::ShortsFeedKind::Refresh) {
                     if (m_currentTab != 3) {
                         // User navigated away while the initial feed was
                         // loading: do not start playing audio in the background.
-                        m_shortsFeedMode = false;
+                        resetShortsState();
                         m_player.setShortsSession(false);
                         return;
                     }
-                    if (videos.isEmpty()) {
+                    QVector<VideoInfo> combined;
+                    combined.reserve(prevVideos.size() + videos.size());
+                    combined += prevVideos;
+                    combined += videos;
+                    if (combined.isEmpty()) {
                         NT_DEBUG("E2E shorts tab feed empty\n");
+                        m_player.setShortsLoading(false);
+                        m_player.setShortsPrevAvailable(false);
                         if (m_watch)
                             m_watch->setShortsStatus(nt::tr("shorts.empty"),
                                                      true);
                         return;
                     }
-                    NT_DEBUG("E2E shorts tab feed first page n=%d\n",
-                             int(videos.size()));
+                    const int startIdx = videos.isEmpty()
+                        ? (prevVideos.size() - 1)
+                        : prevVideos.size();
+                    NT_DEBUG("E2E shorts tab feed first page n=%d prev=%d\n",
+                             int(videos.size()), int(prevVideos.size()));
                     m_shortsFeedDupPages = 0;
+                    m_shortsFallbackStage = 0;
+                    m_shortsUsedSoftTokens.clear();
                     m_shortsSeen.clear();
-                    for (const VideoInfo &v : videos)
+                    for (const VideoInfo &v : combined)
                         m_shortsSeen.insert(v.id);
-                    m_player.playQueue(videos, 0);
+                    m_shortsLastCurrentId = combined.at(startIdx).id;
+                    m_player.playQueue(combined, startIdx);
+                    m_player.setShortsPrevAvailable(hasPrev);
+                    m_player.setShortsLoading(canExtendShortsFeed());
                     if (m_watch) {
                         m_watch->setShortsMode(true);
+                        m_watch->setShortsRefreshEnabled(true);
                         m_watch->setShortsStatus(QString());
                     }
+                    requestMoreShortsFeed();
                     return;
                 }
-                // Continuation: append (appendVideos skips the ids already in
-                // the queue) and advance if a "Siguiente" is waiting for it.
+                // Continuation / SoftRefresh: append fresh entries and advance
+                // if a "Siguiente" is waiting for it.
                 QVector<VideoInfo> fresh;
                 for (const VideoInfo &v : videos) {
                     if (!m_shortsSeen.contains(v.id)) {
@@ -1252,15 +1300,28 @@ MainWindow::MainWindow(QWidget *parent)
                     }
                 }
                 m_player.appendVideos(fresh);
+                if (hasPrev)
+                    m_player.setShortsPrevAvailable(true);
                 const bool advance = m_shortsAdvancePending;
                 m_shortsAdvancePending = false;
-                NT_DEBUG("E2E shorts tab feed page n=%d fresh=%d more=%d\n",
-                         int(videos.size()), int(fresh.size()),
+                NT_DEBUG("E2E shorts tab feed page kind=%d n=%d fresh=%d "
+                         "more=%d\n",
+                         int(kind), int(videos.size()), int(fresh.size()),
                          hasMore ? 1 : 0);
                 if (m_watch)
                     m_watch->setShortsStatus(QString());
-                if (fresh.isEmpty() && hasMore && m_yt->shortsFeedHasMore()
-                    && m_shortsFeedDupPages < 3) {
+                if (!fresh.isEmpty()) {
+                    m_shortsFeedDupPages = 0;
+                    m_shortsFallbackStage = 0;
+                    m_player.setShortsLoading(canExtendShortsFeed());
+                    if (advance)
+                        m_player.next();
+                    else
+                        requestMoreShortsFeed();
+                    return;
+                }
+                if (kind == Innertube::ShortsFeedKind::Next && hasMore
+                    && m_yt->shortsFeedHasMore() && m_shortsFeedDupPages < 3) {
                     // A continuation page can repeat already-seen Shorts: keep
                     // asking (bounded) and preserve any pending advance.
                     ++m_shortsFeedDupPages;
@@ -1269,11 +1330,11 @@ MainWindow::MainWindow(QWidget *parent)
                     m_yt->shortsFeedMore();
                     return;
                 }
-                m_shortsFeedDupPages = 0;
-                if (advance)
-                    m_player.next();
-                else
-                    requestMoreShortsFeed();
+                m_shortsAdvancePending = advance;
+                if (!triggerShortsFeedFallback()) {
+                    m_shortsAdvancePending = false;
+                    m_player.setShortsLoading(false);
+                }
             });
     connect(m_yt, &Yt::channelTabVideosFinished, this,
             [this](const QString &channelId, const QString &tab,
@@ -1397,11 +1458,7 @@ bool MainWindow::handleShortcut(QKeyEvent *event)
             m_player.playPause();
         return true;
     case Qt::Key_MediaStop:
-        m_shortsFeedMode = false;
-        m_pendingShortsFeed = false;
-        m_shortsChannelId.clear();
-        m_shortsMoreInFlight = false;
-        m_shortsAdvancePending = false;
+        resetShortsState();
         if (m_player.isActive())
             m_player.stop();
         return true;
@@ -1428,6 +1485,13 @@ bool MainWindow::handleShortcut(QKeyEvent *event)
 
     const Qt::KeyboardModifiers mods = event->modifiers()
         & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
+    if (mods == Qt::ControlModifier && event->key() == Qt::Key_R
+        && m_pages && m_pages->currentWidget() == m_watch && m_watch
+        && m_watch->shortsMode() && m_shortsFeedMode
+        && !m_watch->inFullscreen()) {
+        refreshShortsFeed();
+        return true;
+    }
     if (mods)
         return false;
 
@@ -1558,6 +1622,14 @@ bool MainWindow::handleShortcut(QKeyEvent *event)
         persistVolume();
         updateMiniIcons();
         return true;
+    case Qt::Key_F5:
+        if (m_pages && m_pages->currentWidget() == m_watch && m_watch
+            && m_watch->shortsMode() && m_shortsFeedMode
+            && !m_watch->inFullscreen()) {
+            refreshShortsFeed();
+            return true;
+        }
+        return false;
     case Qt::Key_F:
         // Fullscreen only from the player page: the shortcut must not scale
         // the window when the user is on Home, Settings, etc.
@@ -1612,11 +1684,7 @@ bool MainWindow::nativeEvent(const QByteArray &eventType, void *message, long *r
                 *result = 1;
                 return true;
             case APPCOMMAND_MEDIA_STOP:
-                m_shortsFeedMode = false;
-                m_pendingShortsFeed = false;
-                m_shortsChannelId.clear();
-                m_shortsMoreInFlight = false;
-                m_shortsAdvancePending = false;
+                resetShortsState();
                 if (m_player.isActive())
                     m_player.stop();
                 *result = 1;
@@ -1658,11 +1726,7 @@ void MainWindow::setupSystemMedia()
             m_player.playPause();
     });
     connect(m_smc, &nt::SystemMediaControls::stopRequested, this, [this]() {
-        m_shortsFeedMode = false;
-        m_pendingShortsFeed = false;
-        m_shortsChannelId.clear();
-        m_shortsMoreInFlight = false;
-        m_shortsAdvancePending = false;
+        resetShortsState();
         if (m_player.isActive())
             m_player.stop();
     });
@@ -1757,8 +1821,10 @@ void MainWindow::updateSystemMedia()
 
     m_smc->setVolume(m_player.volume());
     m_smc->setModes(m_player.shuffle(), m_player.repeat());
-    m_smc->setCapabilities(m_player.hasNext(), m_player.previousAvailable(),
-                           m_player.isActive() && m_player.duration() > 0);
+    m_smc->setCapabilities(
+        m_player.hasNext() || m_player.shortsCanRequestNext(),
+        m_player.previousAvailable(),
+        m_player.isActive() && m_player.duration() > 0);
 }
 
 namespace {
@@ -2159,11 +2225,7 @@ void MainWindow::setupMiniBar()
         updateMiniIcons();
     });
     connect(m_miniCloseBtn, &QPushButton::clicked, this, [this]() {
-        m_shortsFeedMode = false;
-        m_pendingShortsFeed = false;
-        m_shortsChannelId.clear();
-        m_shortsMoreInFlight = false;
-        m_shortsAdvancePending = false;
+        resetShortsState();
         m_player.stop();
         updateMiniPlayer();
     });
@@ -2238,6 +2300,8 @@ void MainWindow::goToPlayerPage()
     if (m_watch) {
         m_watch->setShortsMode(m_player.shortsSession()
                                && m_player.current().isShort);
+        m_watch->setShortsRefreshEnabled(m_shortsFeedMode
+                                         && m_player.shortsSession());
         m_watch->setShortsStatus(QString());
     }
     if (m_shortsFeedMode && m_player.shortsSession() && m_navButtons.value(2))
@@ -2472,6 +2536,85 @@ void MainWindow::goShorts()
     }
 }
 
+void MainWindow::resetShortsState()
+{
+    m_shortsFeedMode = false;
+    m_pendingShortsFeed = false;
+    m_shortsFeedDupPages = 0;
+    m_shortsFallbackStage = 0;
+    m_shortsChannelId.clear();
+    m_shortsLastCurrentId.clear();
+    m_shortsMoreInFlight = false;
+    m_shortsAdvancePending = false;
+    m_shortsPrevPending = false;
+    m_shortsUsedSoftTokens.clear();
+    if (m_watch)
+        m_watch->setShortsRefreshEnabled(false);
+}
+
+QString MainWindow::pickShortsSoftRefreshToken() const
+{
+    const QString curTok = m_player.current().softRefreshContinuation;
+    if (!curTok.isEmpty() && !m_shortsUsedSoftTokens.contains(curTok))
+        return curTok;
+    const QString pageTok = m_yt->shortsFeedSoftRefreshToken();
+    if (!pageTok.isEmpty() && !m_shortsUsedSoftTokens.contains(pageTok))
+        return pageTok;
+    const QVector<VideoInfo> q = m_player.queue();
+    for (int i = q.size() - 1; i >= 0; --i) {
+        const QString &tok = q.at(i).softRefreshContinuation;
+        if (!tok.isEmpty() && !m_shortsUsedSoftTokens.contains(tok))
+            return tok;
+    }
+    return QString();
+}
+
+bool MainWindow::canExtendShortsFeed() const
+{
+    if (!m_shortsFeedMode || !m_player.shortsSession())
+        return false;
+    if (m_yt->shortsFeedHasMore())
+        return true;
+    if (m_shortsFallbackStage < 1 && !pickShortsSoftRefreshToken().isEmpty())
+        return true;
+    if (m_shortsFallbackStage < 2 && m_player.current().id.size() == 11)
+        return true;
+    return false;
+}
+
+bool MainWindow::triggerShortsFeedFallback()
+{
+    if (!m_shortsFeedMode || !m_player.shortsSession())
+        return false;
+    if (m_yt->shortsFeedInFlight())
+        return true;
+    if (m_shortsFallbackStage < 1) {
+        const QString softTok = pickShortsSoftRefreshToken();
+        if (!softTok.isEmpty()) {
+            m_shortsFallbackStage = 1;
+            m_shortsUsedSoftTokens.insert(softTok);
+            m_shortsFeedDupPages = 0;
+            m_player.setShortsLoading(true);
+            NT_DEBUG("E2E shorts tab fallback=softRefresh\n");
+            m_yt->shortsFeedSoftRefresh(softTok);
+            return true;
+        }
+    }
+    if (m_shortsFallbackStage < 2) {
+        const QString seedId = m_player.current().id;
+        if (seedId.size() == 11) {
+            m_shortsFallbackStage = 2;
+            m_shortsFeedDupPages = 0;
+            m_player.setShortsLoading(true);
+            NT_DEBUG("E2E shorts tab fallback=reseed id=%s\n",
+                     seedId.toUtf8().constData());
+            m_yt->shortsFeedReseed(seedId);
+            return true;
+        }
+    }
+    return false;
+}
+
 // Opens the Shorts tab. If the feed is already the live session (the person
 // left the tab and came back, or pressed the nav button again) it is resumed
 // as is; otherwise a Short of a channel / a normal video is replaced by the
@@ -2489,6 +2632,7 @@ void MainWindow::startShortsFeed()
     if (resume) {
         if (m_watch) {
             m_watch->setShortsMode(true);
+            m_watch->setShortsRefreshEnabled(true);
             m_watch->setShortsStatus(QString());
         }
         requestMoreShortsFeed();
@@ -2498,49 +2642,79 @@ void MainWindow::startShortsFeed()
         && m_yt->shortsFeedInFlight()) {
         if (m_watch) {
             m_watch->setShortsMode(true);
+            m_watch->setShortsRefreshEnabled(true);
             m_watch->setShortsStatus(nt::tr("shorts.loading"), false);
         }
         return;
     }
     m_player.stop();
+    resetShortsState();
     m_shortsFeedMode = true;
-    m_pendingShortsFeed = false;
-    m_shortsFeedDupPages = 0;
-    m_shortsChannelId.clear();
     m_shortsSeen.clear();
-    m_shortsMoreInFlight = false;
-    m_shortsAdvancePending = false;
     m_player.setShortsSession(true);
     m_player.setShortsLoading(true);
+    m_player.setShortsPrevAvailable(false);
     if (m_watch) {
         m_watch->setShortsMode(true);
+        m_watch->setShortsRefreshEnabled(true);
         m_watch->setShortsStatus(nt::tr("shorts.loading"), false);
     }
     NT_DEBUG("E2E shorts tab feed start\n");
     m_yt->shortsFeed(QString());
 }
 
+void MainWindow::refreshShortsFeed()
+{
+    if (!m_shortsFeedMode)
+        return;
+    if (m_hwProbing) {
+        m_pendingShortsFeed = true;
+        showHwPopup();
+        return;
+    }
+    m_player.stop();
+    resetShortsState();
+    m_shortsFeedMode = true;
+    m_shortsSeen.clear();
+    m_player.setShortsSession(true);
+    m_player.setShortsLoading(true);
+    m_player.setShortsPrevAvailable(false);
+    if (m_watch) {
+        m_watch->setShortsMode(true);
+        m_watch->setShortsRefreshEnabled(true);
+        m_watch->setShortsStatus(nt::tr("shorts.loading"), false);
+    }
+    NT_DEBUG("E2E shorts tab feed refresh\n");
+    m_yt->shortsFeedRefresh();
+}
+
 // The "next videos" algorithm of the tab: while the queue has few Shorts
-// ahead, the continuation of the reel sequence is requested. The stream of the
-// immediate next one is prefetched by PlayerController on its own (it already
-// carries the playerParams of the reel).
+// ahead, the continuation of the reel sequence is requested (falling back to
+// SOFT_REFRESH / re-seed if NEXT stalls or ends). The stream of the immediate
+// next one is prefetched by PlayerController on its own.
 void MainWindow::requestMoreShortsFeed()
 {
     if (!m_shortsFeedMode || !m_player.shortsSession())
         return;
-    if (!m_yt->shortsFeedHasMore()) {
-        // End of the feed: "Siguiente" stops saying it is loading.
-        m_player.setShortsLoading(false);
-        return;
-    }
-    if (!m_yt->shortsFeedCanRequestMore())
-        return;
     const int idx = m_player.index();
     const int remaining = m_player.queue().size() - (idx + 1);
-    if (remaining > 3)
+    if (!m_shortsAdvancePending && remaining > 3) {
+        m_player.setShortsLoading(canExtendShortsFeed());
         return;
-    m_player.setShortsLoading(true);
-    m_yt->shortsFeedMore();
+    }
+    if (m_yt->shortsFeedInFlight()) {
+        m_player.setShortsLoading(true);
+        return;
+    }
+    if (m_yt->shortsFeedCanRequestMore()) {
+        m_player.setShortsLoading(true);
+        m_yt->shortsFeedMore();
+        return;
+    }
+    if (!triggerShortsFeedFallback()) {
+        m_shortsAdvancePending = false;
+        m_player.setShortsLoading(false);
+    }
 }
 
 void MainWindow::goLibrary()
@@ -2638,11 +2812,7 @@ void MainWindow::playLocal(const QString &path)
 {
     if (path.isEmpty() || !QFileInfo::exists(path))
         return;
-    m_shortsFeedMode = false;
-    m_pendingShortsFeed = false;
-    m_shortsChannelId.clear();
-    m_shortsMoreInFlight = false;
-    m_shortsAdvancePending = false;
+    resetShortsState();
     VideoInfo info;
     info.id = QFileInfo(path).completeBaseName();
     info.title = info.id;
@@ -2804,6 +2974,8 @@ void MainWindow::showPreviousTab()
         if (m_watch) {
             m_watch->setShortsMode(m_player.shortsSession()
                                    && m_player.current().isShort);
+            m_watch->setShortsRefreshEnabled(m_shortsFeedMode
+                                             && m_player.shortsSession());
         }
         if (m_shortsFeedMode && m_player.shortsSession()
             && m_navButtons.value(2))
@@ -3056,11 +3228,15 @@ void MainWindow::openWatchAt(const QVector<VideoInfo> &videos, int startIndex,
     // Shorts tab feed so its "next" follows the opened queue/channel.
     m_shortsFeedMode = false;
     m_pendingShortsFeed = false;
+    m_shortsFeedDupPages = 0;
+    m_shortsFallbackStage = 0;
+    m_shortsPrevPending = false;
+    m_shortsUsedSoftTokens.clear();
+    if (m_watch)
+        m_watch->setShortsRefreshEnabled(false);
     const bool startingShorts = videos.at(startIndex).isShort;
     if (!startingShorts) {
-        m_shortsChannelId.clear();
-        m_shortsMoreInFlight = false;
-        m_shortsAdvancePending = false;
+        resetShortsState();
         m_player.setShortsSession(false);
     }
     if (m_hwProbing) {
@@ -3475,9 +3651,30 @@ bool MainWindow::shortsTabSelfTest()
               "cuerpo normal visible antes de entrar a Shorts");
 
         watch->setShortsMode(true);
+        watch->setShortsRefreshEnabled(true);
         QCoreApplication::processEvents();
         check(watch->shortsMode() && body && !body->isVisible(),
               "modo Shorts oculta el cuerpo normal");
+
+        QPushButton *refreshBtn = nullptr;
+        for (QPushButton *b :
+             watch->findChildren<QPushButton *>(QStringLiteral("shortsSideBtn"))) {
+            if (b->property("shortsAction").toString()
+                == QLatin1String("refresh")) {
+                refreshBtn = b;
+                break;
+            }
+        }
+        check(refreshBtn != nullptr, "boton Actualizar existe en Shorts");
+        bool refreshed = false;
+        QObject::connect(watch, &WatchPage::shortsRefreshRequested,
+                         [&refreshed]() { refreshed = true; });
+        if (refreshBtn)
+            refreshBtn->click();
+        check(refreshed, "pulsar Actualizar emite shortsRefreshRequested");
+        watch->setShortsRefreshEnabled(false);
+        check(refreshBtn && !refreshBtn->isVisible(),
+              "fuera del feed de Shorts se oculta Actualizar");
 
         watch->setShortsStatus(nt::tr("shorts.loading"), false);
         QCoreApplication::processEvents();
@@ -3508,12 +3705,38 @@ bool MainWindow::shortsTabSelfTest()
     // 4. PlayerController::stop() clears Shorts session/loading state.
     window.m_player.setShortsSession(true);
     window.m_player.setShortsLoading(true);
-    check(window.m_player.shortsCanRequestNext(),
-          "sesion Shorts cargando habilita siguiente");
+    window.m_player.setShortsPrevAvailable(true);
+    check(window.m_player.shortsCanRequestNext()
+              && window.m_player.shortsCanRequestPrev(),
+          "sesion Shorts cargando habilita siguiente y anterior");
     window.m_player.stop();
     check(!window.m_player.shortsSession()
-              && !window.m_player.shortsCanRequestNext(),
+              && !window.m_player.shortsCanRequestNext()
+              && !window.m_player.shortsCanRequestPrev(),
           "stop() limpia la sesion Shorts");
+
+    // 5. Endless feed fallback selection (SOFT_REFRESH -> re-seed -> bounded stop).
+    window.m_shortsFeedMode = true;
+    window.m_player.setShortsSession(true);
+    VideoInfo q1;
+    q1.id = QStringLiteral("SHORT_FEED1");
+    q1.isShort = true;
+    q1.softRefreshContinuation = QStringLiteral("SOFT_Q1");
+    window.m_player.appendVideos(QVector<VideoInfo>{q1});
+    check(window.pickShortsSoftRefreshToken() == QLatin1String("SOFT_Q1"),
+          "pickShortsSoftRefreshToken toma el token de la cola");
+    window.m_shortsUsedSoftTokens.insert(QStringLiteral("SOFT_Q1"));
+    check(window.pickShortsSoftRefreshToken().isEmpty(),
+          "token softRefresh ya usado no se repite");
+    window.m_shortsFallbackStage = 0;
+    window.m_shortsUsedSoftTokens.clear();
+    check(window.canExtendShortsFeed(),
+          "con softRefresh disponible el feed puede extenderse");
+    window.m_shortsFallbackStage = 2;
+    check(!window.canExtendShortsFeed(),
+          "agotados softRefresh y reseed el feed se detiene acotado");
+    window.resetShortsState();
+    window.m_player.stop();
 
     std::fprintf(stderr, "SHORTS-TAB SELFTEST %s\n", ok ? "OK" : "FAIL");
     return ok;

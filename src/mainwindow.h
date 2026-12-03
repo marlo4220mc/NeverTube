@@ -112,9 +112,10 @@ private slots:
     void openWatch(const QVector<VideoInfo> &videos, int startIndex);
     void openWatchResume(const QVector<VideoInfo> &videos, int startIndex,
                          qlonglong startPositionMs);
-    // Starts (or resumes) the Shorts tab feed and asks for its next page when
-    // the queue is running short.
+    // Starts (or resumes) the Shorts tab feed, refreshes it, and asks for its
+    // next page (or soft-refresh / re-seed fallback) when the queue runs low.
     void startShortsFeed();
+    void refreshShortsFeed();
     void requestMoreShortsFeed();
     void goHome();
     void goSearch();
@@ -251,16 +252,25 @@ private:
     QString m_searchUrlId;
     QString m_preferredPlaylistVideoId;
     bool m_openingPlaylist = false;
+    void resetShortsState();
+    QString pickShortsSoftRefreshToken() const;
+    bool canExtendShortsFeed() const;
+    bool triggerShortsFeedFallback();
+
     // The Shorts TAB is playing the reel feed (reel/reel_watch_sequence):
     // "next" pulls the next page of that feed instead of the channel's Shorts
     // tab. A Short opened from a channel/direct link keeps it false.
     bool m_shortsFeedMode = false;
     bool m_pendingShortsFeed = false;
     int m_shortsFeedDupPages = 0;
+    int m_shortsFallbackStage = 0;
     QString m_shortsChannelId;
+    QString m_shortsLastCurrentId;
     bool m_shortsMoreInFlight = false;
     bool m_shortsAdvancePending = false;
+    bool m_shortsPrevPending = false;
     QSet<QString> m_shortsSeen;
+    QSet<QString> m_shortsUsedSoftTokens;
 
     HomePage *m_home = nullptr;
     SearchPage *m_search = nullptr;

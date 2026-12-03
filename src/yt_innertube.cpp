@@ -1112,6 +1112,12 @@ void Innertube::rotateSession()
     m_reelHttp->setVisitorId(QString());
     m_reelHttp->abort();
     m_reelContinuation.clear();
+    m_reelPrevContinuation.clear();
+    m_reelRefreshContinuation.clear();
+    m_reelSoftRefreshContinuation.clear();
+    m_reelRequestToken.clear();
+    m_reelRequestSeed.clear();
+    m_reelRequestKind = ShortsFeedKind::Seed;
     m_reelInFlight = false;
     m_reelPending = false;
     m_prefetchHttp->abort();
@@ -3292,25 +3298,23 @@ QJsonObject Innertube::reelSequenceBody(const QJsonObject &client,
     return body;
 }
 
-QVector<VideoInfo> Innertube::parseShortsFeedPage(const QJsonObject &root,
-                                                  QString *continuation)
+Innertube::ShortsFeedPage Innertube::parseShortsFeedPage(const QJsonObject &root)
 {
-    QVector<VideoInfo> out;
-    if (continuation)
-        continuation->clear();
-    const QJsonArray entries = root.value(QStringLiteral("entries")).toArray();
-    for (const QJsonValue &val : entries) {
+    ShortsFeedPage page;
+    const auto parseEntry = [](const QJsonValue &val, VideoInfo *out) {
         const QJsonObject command =
             val.toObject().value(QStringLiteral("command")).toObject();
         const QJsonObject reel =
             command.value(QStringLiteral("reelWatchEndpoint")).toObject();
         const QString id = reel.value(QStringLiteral("videoId")).toString();
         if (id.size() != 11)
-            continue;
+            return false;
         VideoInfo v;
         v.id = id;
         v.isShort = true;
         v.playerParams = reel.value(QStringLiteral("playerParams")).toString();
+        v.softRefreshContinuation =
+            reel.value(QStringLiteral("softRefreshContinuation")).toString();
         const QJsonArray thumbs = reel.value(QStringLiteral("thumbnail"))
                                       .toObject()
                                       .value(QStringLiteral("thumbnails"))
@@ -3322,15 +3326,16 @@ QVector<VideoInfo> Innertube::parseShortsFeedPage(const QJsonObject &root,
                                  .toString();
             setThumbSize(v, thumbs);
         }
-        // Only the first entry of a page brings the prefetched player
-        // response (videoDetails): its metadata is free.
-        const QJsonObject details =
+        // Prefetched playerResponse (present on the first entries of a page):
+        // videoDetails + microformat give title, channel, duration, views and
+        // publish date without waiting for /next.
+        const QJsonObject pr =
             reel.value(QStringLiteral("unserializedPrefetchData"))
                 .toObject()
                 .value(QStringLiteral("playerResponse"))
-                .toObject()
-                .value(QStringLiteral("videoDetails"))
                 .toObject();
+        const QJsonObject details =
+            pr.value(QStringLiteral("videoDetails")).toObject();
         if (!details.isEmpty()) {
             v.title = details.value(QStringLiteral("title")).toString();
             v.channel = details.value(QStringLiteral("author")).toString();
@@ -3339,24 +3344,89 @@ QVector<VideoInfo> Innertube::parseShortsFeedPage(const QJsonObject &root,
                                     .toString()
                                     .toInt();
         }
+        const QJsonObject mf =
+            pr.value(QStringLiteral("microformat"))
+                .toObject()
+                .value(QStringLiteral("playerMicroformatRenderer"))
+                .toObject();
+        if (!mf.isEmpty()) {
+            if (v.channel.isEmpty()) {
+                v.channel =
+                    mf.value(QStringLiteral("ownerChannelName")).toString();
+            }
+            if (v.channelId.isEmpty()) {
+                v.channelId =
+                    mf.value(QStringLiteral("externalChannelId")).toString();
+            }
+            const qint64 vc =
+                mf.value(QStringLiteral("viewCount")).toString().toLongLong();
+            if (vc > 0) {
+                v.viewCount = static_cast<int>(
+                    qMin<qint64>(vc, std::numeric_limits<int>::max()));
+            }
+            QString pub = mf.value(QStringLiteral("publishDate")).toString();
+            if (pub.isEmpty())
+                pub = mf.value(QStringLiteral("uploadDate")).toString();
+            if (!pub.isEmpty())
+                v.publishedAt = pub;
+        }
         // The reel is vertical BY DEFINITION: never let a missing/odd
         // thumbnail size unmark it (the queue filter depends on isShort).
         v.isShort = true;
-        out.append(v);
+        *out = std::move(v);
+        return true;
+    };
+
+    const QJsonArray entries = root.value(QStringLiteral("entries")).toArray();
+    for (const QJsonValue &val : entries) {
+        VideoInfo v;
+        if (parseEntry(val, &v))
+            page.entries.append(std::move(v));
     }
-    const QJsonObject cont =
-        root.value(QStringLiteral("continuationEndpoint"))
-            .toObject()
-            .value(QStringLiteral("continuationCommand"))
-            .toObject();
-    if (continuation)
-        *continuation = cont.value(QStringLiteral("token")).toString();
-    return out;
+    const QJsonArray prevEntries =
+        root.value(QStringLiteral("prevEntries")).toArray();
+    for (const QJsonValue &val : prevEntries) {
+        VideoInfo v;
+        if (parseEntry(val, &v))
+            page.prevEntries.append(std::move(v));
+    }
+    // Server returns prevEntries closest-first (reverse chronological); reverse
+    // into queue order (oldest -> closest) matching ReelSequenceController.
+    std::reverse(page.prevEntries.begin(), page.prevEntries.end());
+
+    const auto tokenOf = [&root](const char *endpointKey,
+                                 const char *directKey) {
+        const QString ep =
+            root.value(QLatin1String(endpointKey))
+                .toObject()
+                .value(QStringLiteral("continuationCommand"))
+                .toObject()
+                .value(QStringLiteral("token"))
+                .toString();
+        return !ep.isEmpty() ? ep : root.value(QLatin1String(directKey)).toString();
+    };
+    page.nextContinuation = tokenOf("continuationEndpoint", "continuation");
+    page.prevContinuation =
+        tokenOf("prevContinuationEndpoint", "prevContinuation");
+    page.refreshContinuation =
+        tokenOf("refreshContinuationEndpoint", "refreshContinuation");
+    page.softRefreshContinuation =
+        tokenOf("softRefreshContinuationEndpoint", "softRefreshContinuation");
+    return page;
 }
 
 bool Innertube::canContinueShortsFeed() const
 {
-    return !m_reelContinuation.isEmpty() && !m_reelInFlight && !m_reelPending;
+    return !m_reelContinuation.isEmpty() && !m_reelPending
+           && (!m_reelInFlight
+               || m_reelRequestKind == ShortsFeedKind::SoftRefresh);
+}
+
+bool Innertube::canPrevShortsFeed() const
+{
+    return !m_reelPrevContinuation.isEmpty() && !m_reelPending
+           && (!m_reelInFlight
+               || m_reelRequestKind == ShortsFeedKind::SoftRefresh);
 }
 
 void Innertube::fetchShortsFeed(const QString &seedVideoId)
@@ -3368,7 +3438,13 @@ void Innertube::fetchShortsFeed(const QString &seedVideoId)
         m_reelInFlight = false;
     }
     m_reelContinuation.clear();
+    m_reelPrevContinuation.clear();
+    m_reelRefreshContinuation.clear();
+    m_reelSoftRefreshContinuation.clear();
     m_reelSeed = seedVideoId;
+    m_reelRequestKind = ShortsFeedKind::Seed;
+    m_reelRequestToken.clear();
+    m_reelRequestSeed = seedVideoId;
     m_reelVisitorRetried = false;
     m_reelEmptyPages = 0;
     m_reelPending = false;
@@ -3388,6 +3464,107 @@ void Innertube::fetchShortsFeedMore()
         NT_DEBUG("E2E innertube shortsFeed more ignorada\n");
         return;
     }
+    if (m_reelInFlight && m_reelRequestKind == ShortsFeedKind::SoftRefresh) {
+        m_reelHttp->abort();
+        m_reelInFlight = false;
+    }
+    m_reelRequestKind = ShortsFeedKind::Next;
+    m_reelRequestToken = m_reelContinuation;
+    m_reelRequestSeed.clear();
+    m_reelVisitorRetried = false;
+    m_reelEmptyPages = 0;
+    if (!hasFreshVisitor()) {
+        m_reelPending = true;
+        fetchVisitorData();
+        return;
+    }
+    requestShortsFeed();
+}
+
+void Innertube::fetchShortsFeedPrev()
+{
+    if (!canPrevShortsFeed()) {
+        NT_DEBUG("E2E innertube shortsFeed prev ignorada\n");
+        return;
+    }
+    if (m_reelInFlight && m_reelRequestKind == ShortsFeedKind::SoftRefresh) {
+        m_reelHttp->abort();
+        m_reelInFlight = false;
+    }
+    m_reelRequestKind = ShortsFeedKind::Prev;
+    m_reelRequestToken = m_reelPrevContinuation;
+    m_reelRequestSeed.clear();
+    m_reelVisitorRetried = false;
+    m_reelEmptyPages = 0;
+    if (!hasFreshVisitor()) {
+        m_reelPending = true;
+        fetchVisitorData();
+        return;
+    }
+    requestShortsFeed();
+}
+
+void Innertube::refreshShortsFeed()
+{
+    if (m_reelInFlight) {
+        m_reelHttp->abort();
+        m_reelInFlight = false;
+    }
+    const QString refreshTok = m_reelRefreshContinuation;
+    m_reelContinuation.clear();
+    m_reelPrevContinuation.clear();
+    m_reelRefreshContinuation.clear();
+    m_reelSoftRefreshContinuation.clear();
+    m_reelRequestKind = ShortsFeedKind::Refresh;
+    m_reelRequestToken = refreshTok;
+    m_reelRequestSeed = refreshTok.isEmpty() ? m_reelSeed : QString();
+    m_reelVisitorRetried = false;
+    m_reelEmptyPages = 0;
+    m_reelPending = false;
+    NT_DEBUG("E2E innertube shortsFeed refresh tok=%d\n",
+             refreshTok.isEmpty() ? 0 : 1);
+    if (!hasFreshVisitor()) {
+        m_reelPending = true;
+        fetchVisitorData();
+        return;
+    }
+    requestShortsFeed();
+}
+
+void Innertube::softRefreshShortsFeed(const QString &token)
+{
+    const QString tok =
+        token.isEmpty() ? m_reelSoftRefreshContinuation : token;
+    if (tok.isEmpty() || m_reelInFlight || m_reelPending) {
+        NT_DEBUG("E2E innertube shortsFeed softRefresh ignorada\n");
+        return;
+    }
+    m_reelRequestKind = ShortsFeedKind::SoftRefresh;
+    m_reelRequestToken = tok;
+    m_reelRequestSeed.clear();
+    m_reelVisitorRetried = false;
+    m_reelEmptyPages = 0;
+    if (!hasFreshVisitor()) {
+        m_reelPending = true;
+        fetchVisitorData();
+        return;
+    }
+    requestShortsFeed();
+}
+
+void Innertube::reseedShortsFeed(const QString &seedVideoId)
+{
+    if (seedVideoId.size() != 11 || m_reelInFlight || m_reelPending) {
+        NT_DEBUG("E2E innertube shortsFeed reseed ignorada\n");
+        return;
+    }
+    m_reelRequestKind = ShortsFeedKind::SoftRefresh;
+    m_reelRequestToken.clear();
+    m_reelRequestSeed = seedVideoId;
+    m_reelVisitorRetried = false;
+    m_reelEmptyPages = 0;
+    NT_DEBUG("E2E innertube shortsFeed reseed id=%s\n",
+             seedVideoId.toUtf8().constData());
     if (!hasFreshVisitor()) {
         m_reelPending = true;
         fetchVisitorData();
@@ -3399,8 +3576,8 @@ void Innertube::fetchShortsFeedMore()
 void Innertube::requestShortsFeed()
 {
     m_reelInFlight = true;
-    NT_DEBUG("E2E innertube shortsFeed POST cont=%d\n",
-             m_reelContinuation.isEmpty() ? 0 : 1);
+    NT_DEBUG("E2E innertube shortsFeed POST kind=%d cont=%d\n",
+             int(m_reelRequestKind), m_reelRequestToken.isEmpty() ? 0 : 1);
     m_reelHttp->setResult([this](int status, const QByteArray &body) {
         NT_DEBUG("E2E innertube shortsFeed HTTP status=%d size=%d\n", status,
                  body.size());
@@ -3415,8 +3592,8 @@ void Innertube::requestShortsFeed()
     m_reelHttp->setVisitorId(m_visitorData);
 
     const QJsonObject body =
-        reelSequenceBody(webClientContext(m_visitorData, m_hl), m_reelSeed,
-                         m_reelContinuation);
+        reelSequenceBody(webClientContext(m_visitorData, m_hl),
+                         m_reelRequestSeed, m_reelRequestToken);
     const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
     m_reelHttp->post(kReelEndpoint, json, kChromeUA, kWebClientId,
                      kWebClientVersion, nullptr, nullptr, nullptr);
@@ -3425,37 +3602,93 @@ void Innertube::requestShortsFeed()
 void Innertube::handleShortsFeed(bool ok, const QByteArray &body)
 {
     m_reelInFlight = false;
-    QVector<VideoInfo> videos;
-    QString continuation;
+    ShortsFeedPage page;
     if (ok) {
         QJsonObject root;
         if (parseJsonObject(body, &root))
-            videos = parseShortsFeedPage(root, &continuation);
+            page = parseShortsFeedPage(root);
     }
+    const bool isPrev = (m_reelRequestKind == ShortsFeedKind::Prev);
+    const bool emptyGap = isPrev
+        ? (page.prevEntries.isEmpty() && !page.prevContinuation.isEmpty())
+        : (page.entries.isEmpty()
+           && ((m_reelRequestKind != ShortsFeedKind::Seed
+                && m_reelRequestKind != ShortsFeedKind::Refresh)
+               || page.prevEntries.isEmpty())
+           && !page.nextContinuation.isEmpty());
     // A page with no entries but with a token is a gap, not the end: follow
     // it a bounded number of times so the tab does not open empty.
-    if (videos.isEmpty() && !continuation.isEmpty()
-        && m_reelEmptyPages < kReelEmptyPages) {
+    if (emptyGap && m_reelEmptyPages < kReelEmptyPages) {
         ++m_reelEmptyPages;
-        m_reelContinuation = continuation;
+        NT_DEBUG("E2E innertube shortsFeed empty gap=%d/%d kind=%d\n",
+                 m_reelEmptyPages, kReelEmptyPages, int(m_reelRequestKind));
+        if (isPrev) {
+            m_reelPrevContinuation = page.prevContinuation;
+            m_reelRequestToken = page.prevContinuation;
+        } else {
+            m_reelContinuation = page.nextContinuation;
+            m_reelRequestToken = page.nextContinuation;
+        }
+        m_reelRequestSeed.clear();
         requestShortsFeed();
         return;
     }
-    if (videos.isEmpty() && continuation.isEmpty() && !ok
-        && !m_reelVisitorRetried) {
+    const bool noData = isPrev ? page.prevEntries.isEmpty()
+                               : (page.entries.isEmpty()
+                                  && page.prevEntries.isEmpty());
+    const bool noToken = isPrev ? page.prevContinuation.isEmpty()
+                                : page.nextContinuation.isEmpty();
+    if (noData && noToken && !ok && !m_reelVisitorRetried) {
         // First failure: retry ONCE with a fresh visitorData (the persisted
-        // one may be gated). Keep m_reelContinuation intact so a failed
-        // continuation retries the same page instead of restarting from seed.
+        // one may be gated). Keep m_reelRequestKind/Token/Seed intact so a
+        // failed request retries the exact same page instead of restarting.
         m_reelVisitorRetried = true;
         m_reelPending = true;
         fetchVisitorData();
         return;
     }
     m_reelEmptyPages = 0;
-    m_reelContinuation = continuation;
-    NT_DEBUG("E2E innertube shortsFeed ok=%d videos=%d more=%d\n", ok ? 1 : 0,
-             videos.size(), continuation.isEmpty() ? 0 : 1);
-    emit shortsFeedReady(videos, !continuation.isEmpty());
+    switch (m_reelRequestKind) {
+    case ShortsFeedKind::Seed:
+    case ShortsFeedKind::Refresh:
+        m_reelContinuation = page.nextContinuation;
+        m_reelPrevContinuation = page.prevContinuation;
+        m_reelRefreshContinuation = page.refreshContinuation;
+        m_reelSoftRefreshContinuation = page.softRefreshContinuation;
+        break;
+    case ShortsFeedKind::Next:
+        m_reelContinuation = page.nextContinuation;
+        if (!page.prevContinuation.isEmpty())
+            m_reelPrevContinuation = page.prevContinuation;
+        if (!page.refreshContinuation.isEmpty())
+            m_reelRefreshContinuation = page.refreshContinuation;
+        if (!page.softRefreshContinuation.isEmpty())
+            m_reelSoftRefreshContinuation = page.softRefreshContinuation;
+        break;
+    case ShortsFeedKind::Prev:
+        m_reelPrevContinuation = page.prevContinuation;
+        if (!page.nextContinuation.isEmpty())
+            m_reelContinuation = page.nextContinuation;
+        if (!page.refreshContinuation.isEmpty())
+            m_reelRefreshContinuation = page.refreshContinuation;
+        if (!page.softRefreshContinuation.isEmpty())
+            m_reelSoftRefreshContinuation = page.softRefreshContinuation;
+        break;
+    case ShortsFeedKind::SoftRefresh:
+        m_reelContinuation = page.nextContinuation;
+        if (!page.prevContinuation.isEmpty())
+            m_reelPrevContinuation = page.prevContinuation;
+        if (!page.refreshContinuation.isEmpty())
+            m_reelRefreshContinuation = page.refreshContinuation;
+        m_reelSoftRefreshContinuation = page.softRefreshContinuation;
+        break;
+    }
+    NT_DEBUG("E2E innertube shortsFeed ok=%d kind=%d videos=%d prev=%d "
+             "more=%d hasPrev=%d\n",
+             ok ? 1 : 0, int(m_reelRequestKind), page.entries.size(),
+             page.prevEntries.size(), m_reelContinuation.isEmpty() ? 0 : 1,
+             m_reelPrevContinuation.isEmpty() ? 0 : 1);
+    emit shortsFeedReady(page, m_reelRequestKind);
 }
 
 bool Innertube::shortsFeedSelfTest()
@@ -3500,63 +3733,216 @@ bool Innertube::shortsFeedSelfTest()
         {"command": {"reelWatchEndpoint": {
           "videoId": "jak5R2EEeYs",
           "playerParams": "PP1",
+          "softRefreshContinuation": "SOFT_ENTRY_1",
           "thumbnail": {"thumbnails": [{"url": "https://i.ytimg.com/vi/jak5R2EEeYs/frame0.jpg", "width": 1080, "height": 1920}]},
-          "unserializedPrefetchData": {"playerResponse": {"videoDetails": {
-            "title": "Titulo", "author": "Canal", "channelId": "UC123", "lengthSeconds": "42"}}}
+          "unserializedPrefetchData": {"playerResponse": {
+            "videoDetails": {
+              "title": "Titulo", "author": "Canal", "channelId": "UC123", "lengthSeconds": "42"},
+            "microformat": {"playerMicroformatRenderer": {
+              "viewCount": "4273105", "publishDate": "2026-11-28T13:00:00-08:00"}}
+          }}
         }}},
         {"command": {"reelWatchEndpoint": {"videoId": "LQ47xBkneVY", "playerParams": "PP2"}}},
         {"command": {"reelWatchEndpoint": {"videoId": "corto"}}}
       ],
-      "continuationEndpoint": {"continuationCommand": {"token": "TOKEN"}}
+      "prevEntries": [
+        {"command": {"reelWatchEndpoint": {"videoId": "PREV_CLOSE1"}}},
+        {"command": {"reelWatchEndpoint": {"videoId": "PREV_OLDES2"}}}
+      ],
+      "continuationEndpoint": {"continuationCommand": {"token": "TOKEN"}},
+      "prevContinuationEndpoint": {"continuationCommand": {"token": "PREV_TOK"}},
+      "refreshContinuationEndpoint": {"continuationCommand": {"token": "REF_TOK"}},
+      "softRefreshContinuationEndpoint": {"continuationCommand": {"token": "SOFT_TOP"}}
     })";
     QJsonObject root;
     check(parseJsonObject(json, &root), "json de la pagina");
-    QString cont;
-    const QVector<VideoInfo> page = parseShortsFeedPage(root, &cont);
-    check(page.size() == 2, "solo entradas con id de 11");
-    check(page.size() == 2 && page[0].id == QLatin1String("jak5R2EEeYs")
-              && page[0].isShort
-              && page[0].playerParams == QLatin1String("PP1")
-              && page[0].title == QLatin1String("Titulo")
-              && page[0].channelId == QLatin1String("UC123")
-              && page[0].durationSeconds == 42
-              && page[0].thumbWidth == 1080 && page[0].thumbHeight == 1920,
-          "primera entrada con prefetch y miniatura");
-    check(page.size() == 2 && page[1].id == QLatin1String("LQ47xBkneVY")
-              && page[1].isShort && page[1].title.isEmpty(),
+    const ShortsFeedPage page = parseShortsFeedPage(root);
+    check(page.entries.size() == 2, "solo entradas con id de 11");
+    check(page.entries.size() == 2
+              && page.entries[0].id == QLatin1String("jak5R2EEeYs")
+              && page.entries[0].isShort
+              && page.entries[0].playerParams == QLatin1String("PP1")
+              && page.entries[0].softRefreshContinuation
+                     == QLatin1String("SOFT_ENTRY_1")
+              && page.entries[0].title == QLatin1String("Titulo")
+              && page.entries[0].channelId == QLatin1String("UC123")
+              && page.entries[0].durationSeconds == 42
+              && page.entries[0].viewCount == 4273105
+              && page.entries[0].publishedAt
+                     == QLatin1String("2026-11-28T13:00:00-08:00")
+              && page.entries[0].thumbWidth == 1080
+              && page.entries[0].thumbHeight == 1920,
+          "primera entrada con prefetch, microformat, softRefresh y miniatura");
+    check(page.entries.size() == 2
+              && page.entries[1].id == QLatin1String("LQ47xBkneVY")
+              && page.entries[1].isShort && page.entries[1].title.isEmpty(),
           "entrada sin prefetch conserva el id");
-    check(cont == QLatin1String("TOKEN"), "token de continuacion");
+    check(page.prevEntries.size() == 2
+              && page.prevEntries[0].id == QLatin1String("PREV_OLDES2")
+              && page.prevEntries[1].id == QLatin1String("PREV_CLOSE1"),
+          "prevEntries se invierte a orden cronologico");
+    check(page.nextContinuation == QLatin1String("TOKEN")
+              && page.prevContinuation == QLatin1String("PREV_TOK")
+              && page.refreshContinuation == QLatin1String("REF_TOK")
+              && page.softRefreshContinuation == QLatin1String("SOFT_TOP"),
+          "los 4 tokens de continuacion WEB");
+
+    const QByteArray androidJson = R"({
+      "entries": [{"command": {"reelWatchEndpoint": {"videoId": "jak5R2EEeYs"}}}],
+      "continuation": "AND_NEXT",
+      "prevContinuation": "AND_PREV",
+      "refreshContinuation": "AND_REF",
+      "softRefreshContinuation": "AND_SOFT"
+    })";
+    QJsonObject androidRoot;
+    check(parseJsonObject(androidJson, &androidRoot), "json estilo ANDROID");
+    const ShortsFeedPage androidPage = parseShortsFeedPage(androidRoot);
+    check(androidPage.nextContinuation == QLatin1String("AND_NEXT")
+              && androidPage.prevContinuation == QLatin1String("AND_PREV")
+              && androidPage.refreshContinuation == QLatin1String("AND_REF")
+              && androidPage.softRefreshContinuation
+                     == QLatin1String("AND_SOFT"),
+          "los 4 tokens directos estilo ANDROID");
+
     QJsonObject emptyRoot;
-    parseShortsFeedPage(emptyRoot, &cont);
-    check(cont.isEmpty(), "sin continuacion no hay mas");
+    const ShortsFeedPage emptyPage = parseShortsFeedPage(emptyRoot);
+    check(emptyPage.nextContinuation.isEmpty()
+              && emptyPage.prevContinuation.isEmpty()
+              && emptyPage.refreshContinuation.isEmpty()
+              && emptyPage.softRefreshContinuation.isEmpty(),
+          "sin continuacion no hay mas");
 
     Innertube tube;
     check(!tube.canContinueShortsFeed(), "sin token no se continua");
+    check(!tube.canPrevShortsFeed(), "sin token prev no se retrocede");
     check(!tube.shortsFeedInFlight(), "en reposo no esta en vuelo");
     tube.m_reelContinuation = QStringLiteral("T");
+    tube.m_reelPrevContinuation = QStringLiteral("P");
     check(tube.canContinueShortsFeed(), "con token se continua");
+    check(tube.canPrevShortsFeed(), "con token prev se retrocede");
     tube.m_reelInFlight = true;
+    tube.m_reelRequestKind = ShortsFeedKind::Next;
     check(tube.shortsFeedInFlight(), "en vuelo se reporta activo");
-    check(!tube.canContinueShortsFeed(), "en vuelo no se duplica");
+    check(!tube.canContinueShortsFeed(), "en vuelo NEXT no se duplica");
+    check(!tube.canPrevShortsFeed(), "en vuelo NEXT bloquea PREV");
+    tube.m_reelRequestKind = ShortsFeedKind::SoftRefresh;
+    check(tube.canContinueShortsFeed() && tube.canPrevShortsFeed(),
+          "NEXT y PREV pueden desplazar a SoftRefresh en vuelo");
     tube.m_reelInFlight = false;
     tube.m_reelPending = true;
     check(tube.shortsFeedInFlight(), "esperando visitorData se reporta activo");
-    check(!tube.canContinueShortsFeed(),
+    check(!tube.canContinueShortsFeed() && !tube.canPrevShortsFeed(),
           "esperando visitorData no se duplica");
-    // A failed continuation retries once with fresh visitorData WITHOUT
-    // losing its continuation token; a second failure clears it.
+
+    // Prev response without continuationEndpoint must preserve NEXT token, and
+    // Next response without prevContinuationEndpoint must preserve PREV token.
     tube.m_reelPending = false;
+    tube.m_reelContinuation = QStringLiteral("KEEP_NEXT");
+    tube.m_reelPrevContinuation = QStringLiteral("OLD_PREV");
+    tube.m_reelRequestKind = ShortsFeedKind::Prev;
+    tube.handleShortsFeed(
+        true,
+        R"({"prevEntries":[{"command":{"reelWatchEndpoint":{"videoId":"jak5R2EEeYs"}}}],"prevContinuationEndpoint":{"continuationCommand":{"token":"NEW_PREV"}}})");
+    check(tube.m_reelContinuation == QLatin1String("KEEP_NEXT")
+              && tube.m_reelPrevContinuation == QLatin1String("NEW_PREV"),
+          "respuesta PREV conserva NEXT y actualiza PREV");
+
+    tube.m_reelRequestKind = ShortsFeedKind::Next;
+    tube.handleShortsFeed(
+        true,
+        R"({"entries":[{"command":{"reelWatchEndpoint":{"videoId":"LQ47xBkneVY"}}}],"continuationEndpoint":{"continuationCommand":{"token":"NEW_NEXT"}}})");
+    check(tube.m_reelContinuation == QLatin1String("NEW_NEXT")
+              && tube.m_reelPrevContinuation == QLatin1String("NEW_PREV"),
+          "respuesta NEXT conserva PREV y actualiza NEXT");
+
+    // SoftRefresh updates NEXT to the new chain and clears stale page soft token.
+    tube.m_reelSoftRefreshContinuation = QStringLiteral("STALE_SOFT");
+    tube.m_reelRequestKind = ShortsFeedKind::SoftRefresh;
+    tube.handleShortsFeed(
+        true,
+        R"({"entries":[{"command":{"reelWatchEndpoint":{"videoId":"jak5R2EEeYs"}}}],"continuationEndpoint":{"continuationCommand":{"token":"SOFT_NEXT"}}})");
+    check(tube.m_reelContinuation == QLatin1String("SOFT_NEXT")
+              && tube.m_reelSoftRefreshContinuation.isEmpty(),
+          "SoftRefresh actualiza NEXT y limpia soft token consumido");
+
+    // Refresh uses m_reelRefreshContinuation when present, else cold seed.
     tube.m_visitorInFlight = true; // keeps fetchVisitorData() offline
+    tube.m_visitorData.clear();
+    tube.m_visitorExpiresAt = 0;
+    tube.m_reelRefreshContinuation = QStringLiteral("REF_1");
+    tube.refreshShortsFeed();
+    check(tube.m_reelRequestKind == ShortsFeedKind::Refresh
+              && tube.m_reelRequestToken == QLatin1String("REF_1")
+              && tube.m_reelRequestSeed.isEmpty(),
+          "Refresh usa refreshContinuation cuando existe");
+    tube.m_reelPending = false;
+    tube.m_reelRefreshContinuation.clear();
+    tube.m_reelSeed = QStringLiteral("K1hX54cdhA8");
+    tube.refreshShortsFeed();
+    check(tube.m_reelRequestKind == ShortsFeedKind::Refresh
+              && tube.m_reelRequestToken.isEmpty()
+              && tube.m_reelRequestSeed == QLatin1String("K1hX54cdhA8"),
+          "Refresh sin token vuelve a sequenceParams");
+
+    // A failed continuation retries once with fresh visitorData WITHOUT
+    // losing its request token/kind; a second failure clears it.
+    tube.m_reelPending = false;
+    tube.m_reelRequestKind = ShortsFeedKind::Next;
+    tube.m_reelRequestToken = QStringLiteral("CONT_1");
     tube.m_reelContinuation = QStringLiteral("CONT_1");
     tube.m_reelVisitorRetried = false;
     tube.handleShortsFeed(false, QByteArray());
     check(tube.m_reelContinuation == QLatin1String("CONT_1")
+              && tube.m_reelRequestToken == QLatin1String("CONT_1")
               && tube.m_reelVisitorRetried && tube.m_reelPending,
           "fallo de continuacion conserva el token para reintentar");
     tube.m_reelPending = false;
     tube.handleShortsFeed(false, QByteArray());
     check(tube.m_reelContinuation.isEmpty(),
           "segundo fallo limpia el token de continuacion");
+
+    // Same retry preservation for Prev.
+    tube.m_reelRequestKind = ShortsFeedKind::Prev;
+    tube.m_reelRequestToken = QStringLiteral("PREV_1");
+    tube.m_reelPrevContinuation = QStringLiteral("PREV_1");
+    tube.m_reelVisitorRetried = false;
+    tube.handleShortsFeed(false, QByteArray());
+    check(tube.m_reelPrevContinuation == QLatin1String("PREV_1")
+              && tube.m_reelRequestToken == QLatin1String("PREV_1")
+              && tube.m_reelVisitorRetried && tube.m_reelPending,
+          "fallo de PREV conserva el token para reintentar");
+    tube.m_reelPending = false;
+    tube.handleShortsFeed(false, QByteArray());
+    check(tube.m_reelPrevContinuation.isEmpty(),
+          "segundo fallo de PREV limpia el token prev");
+
+    // softRefreshShortsFeed and reseedShortsFeed wire the right request shape.
+    tube.m_reelPending = false;
+    tube.softRefreshShortsFeed(QStringLiteral("SOFT_TOK_1"));
+    check(tube.m_reelRequestKind == ShortsFeedKind::SoftRefresh
+              && tube.m_reelRequestToken == QLatin1String("SOFT_TOK_1")
+              && tube.m_reelRequestSeed.isEmpty() && tube.m_reelPending,
+          "softRefreshShortsFeed envia el token en continuation");
+    tube.m_reelPending = false;
+    tube.reseedShortsFeed(QStringLiteral("K1hX54cdhA8"));
+    check(tube.m_reelRequestKind == ShortsFeedKind::SoftRefresh
+              && tube.m_reelRequestToken.isEmpty()
+              && tube.m_reelRequestSeed == QLatin1String("K1hX54cdhA8")
+              && tube.m_reelPending,
+          "reseedShortsFeed envia sequenceParams con la semilla");
+
+    // Empty gap skipping stops cleanly once kReelEmptyPages is reached.
+    tube.m_reelPending = false;
+    tube.m_reelRequestKind = ShortsFeedKind::Next;
+    tube.m_reelEmptyPages = kReelEmptyPages;
+    tube.handleShortsFeed(
+        true,
+        R"({"entries":[],"continuationEndpoint":{"continuationCommand":{"token":"GAP_END"}}})");
+    check(tube.m_reelEmptyPages == 0
+              && tube.m_reelContinuation == QLatin1String("GAP_END")
+              && !tube.m_reelInFlight,
+          "paginas vacias se detienen al alcanzar kReelEmptyPages");
+
     std::printf("SHORTS-FEED SELFTEST %s\n", ok ? "OK" : "FAIL");
     return ok;
 }

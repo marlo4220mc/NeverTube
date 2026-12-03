@@ -1239,6 +1239,10 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
                                   "watch.like");
     m_shortsDislikeBtn = makeSideBtn(nt::icon(nt::Icon::ThumbDown, nt::kMuted, 22),
                                      "watch.dislike");
+    m_shortsRefreshBtn = makeSideBtn(nt::icon(nt::Icon::Refresh, nt::kText, 22),
+                                     "shorts.refresh");
+    m_shortsRefreshBtn->setProperty("shortsAction", QStringLiteral("refresh"));
+    m_shortsRefreshBtn->hide();
     m_shortsSide->hide();
 
     // Cover of the feed (loading / error): black, over the player area, with
@@ -1295,6 +1299,8 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
     });
     connect(retry, &QPushButton::clicked, this,
             &WatchPage::shortsRetryRequested);
+    connect(m_shortsRefreshBtn, &QPushButton::clicked, this,
+            &WatchPage::shortsRefreshRequested);
 
     // Player "Back": a floating link over the video that ONLY appears
     // with the mouse. It lives inside the overlay page (gl, transparent
@@ -1634,10 +1640,25 @@ void WatchPage::setShortsMode(bool on)
         }
         if (!on && m_shortsBusy)
             m_shortsBusy->hide();
+        if (!on)
+            m_shortsRefreshEnabled = false;
     }
     updateShortsInfo();
     positionShortsChrome();
     NT_DEBUG("E2E shorts mode=%d\n", on ? 1 : 0);
+}
+
+void WatchPage::setShortsRefreshEnabled(bool on)
+{
+    if (m_shortsRefreshEnabled == on)
+        return;
+    m_shortsRefreshEnabled = on;
+    if (m_shortsRefreshBtn)
+        m_shortsRefreshBtn->setVisible(on);
+    if (m_shortsSide)
+        m_shortsSide->adjustSize();
+    if (m_shortsMode)
+        positionShortsChrome();
 }
 
 void WatchPage::setShortsStatus(const QString &text, bool allowRetry)
@@ -1720,7 +1741,14 @@ void WatchPage::updateShortsInfo()
     };
     paint(m_shortsLikeBtn, nt::Icon::Thumb, m_liked);
     paint(m_shortsDislikeBtn, nt::Icon::ThumbDown, m_disliked);
-    const bool canPrev = m_player->hasPrevious();
+    if (m_shortsRefreshBtn) {
+        m_shortsRefreshBtn->setVisible(m_shortsRefreshEnabled);
+        m_shortsRefreshBtn->setIcon(
+            nt::icon(nt::Icon::Refresh, nt::kText, 22));
+    }
+    m_shortsSide->adjustSize();
+    const bool canPrev =
+        m_player->hasPrevious() || m_player->shortsCanRequestPrev();
     const bool canNext = m_player->hasNext() || m_player->shortsCanRequestNext();
     m_shortsPrevBtn->setEnabled(canPrev);
     m_shortsPrevBtn->setIcon(

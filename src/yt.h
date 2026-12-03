@@ -60,13 +60,20 @@ public:
     void channelShortsMore(const QString &channelId);
     // Shorts feed for the bottom bar's Shorts tab (reel_watch_sequence). With a
     // seed the sequence follows that Short; without it, the general feed. The
-    // page arrives through shortsFeedReady(); more() asks for the continuation
-    // and the UI appends it to the same queue.
+    // page arrives through shortsFeedReady(); more()/prev()/refresh()/
+    // softRefresh()/reseed() drive the 4 continuation slots of the sequence.
     void shortsFeed(const QString &seedVideoId = QString());
     void shortsFeedMore();
+    void shortsFeedPrev();
+    void shortsFeedRefresh();
+    void shortsFeedSoftRefresh(const QString &token = QString());
+    void shortsFeedReseed(const QString &seedVideoId);
     bool shortsFeedHasMore() const;
+    bool shortsFeedHasPrev() const;
     bool shortsFeedInFlight() const;
     bool shortsFeedCanRequestMore() const;
+    bool shortsFeedCanRequestPrev() const;
+    QString shortsFeedSoftRefreshToken() const;
     bool channelShortsHasMore(const QString &channelId) const;
     bool channelShortsCanRequestMore(const QString &channelId) const;
     void channelInfo(const QString &channelId);
@@ -174,7 +181,10 @@ signals:
                                   const QVector<VideoInfo> &videos,
                                   bool hasMore);
     // Page of the Shorts feed (the Shorts tab and its continuations).
-    void shortsFeedReady(const QVector<VideoInfo> &videos, bool hasMore);
+    void shortsFeedReady(const QVector<VideoInfo> &videos,
+                         const QVector<VideoInfo> &prevVideos,
+                         Innertube::ShortsFeedKind kind, bool hasMore,
+                         bool hasPrev);
     void channelInfoReady(const ChannelInfo &channel);
     void shortsSourceReady(const VideoInfo &video);
     // /next could not describe the Short (unavailable, network): the channel

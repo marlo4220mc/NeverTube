@@ -71,6 +71,9 @@ public:
     void setShortsMode(bool on);
     bool shortsMode() const { return m_shortsMode; }
     bool inFullscreen() const { return m_inFullscreen; }
+    // Shows the Refresh button in the Shorts side column (only for the Shorts
+    // tab's reel feed, hidden for channel Shorts).
+    void setShortsRefreshEnabled(bool on);
     // Black cover with `text` while the Shorts feed loads or fails. Empty
     // text hides it and leaves only the vertical player. `allowRetry` shows
     // the retry button (only on error/empty, never while loading).
@@ -91,6 +94,8 @@ signals:
     // The Shorts tab could not load the feed and the person pressed the
     // retry of the cover.
     void shortsRetryRequested();
+    // The user asked to refresh the Shorts tab feed (side button or F5/Ctrl+R).
+    void shortsRefreshRequested();
 
 private slots:
     void onCurrentChanged();
@@ -351,6 +356,7 @@ private:
 
     // --- Shorts chrome (vertical playback) -------------------------------
     bool m_shortsMode = false;
+    bool m_shortsRefreshEnabled = false;
     bool m_shortsStatusVisible = false;
     bool m_shortsStatusAllowRetry = false;
     // Current text of the cover (restored after leaving fullscreen).
@@ -364,6 +370,7 @@ private:
     QPushButton *m_shortsNextBtn = nullptr;
     QPushButton *m_shortsLikeBtn = nullptr;
     QPushButton *m_shortsDislikeBtn = nullptr;
+    QPushButton *m_shortsRefreshBtn = nullptr;
     QWidget *m_shortsBusy = nullptr;
     QLabel *m_shortsBusyText = nullptr;
     QPushButton *m_shortsRetryBtn = nullptr;

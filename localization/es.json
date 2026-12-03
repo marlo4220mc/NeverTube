@@ -129,6 +129,7 @@
     "watch.like": "Me gusta",
     "shorts.previous": "Anterior\n↑",
     "shorts.next": "Siguiente\n↓",
+    "shorts.refresh": "Actualizar\nF5",
     "shorts.channel": "Canal",
     "shorts.loading": "Cargando Shorts…",
     "shorts.empty": "Ahora mismo no hay Shorts para mostrar.",

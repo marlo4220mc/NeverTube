@@ -169,6 +169,7 @@ void PlayerController::playQueue(const QVector<VideoInfo> &videos,
     m_indexStartMs.clear();
     m_shortsSession = videos.at(startIndex).isShort;
     m_shortsLoading = false;
+    m_shortsPrevAvailable = false;
     if (startPositionMs > 0)
         m_indexStartMs.insert(startIndex, startPositionMs);
     m_queue = videos;
@@ -179,8 +180,10 @@ void PlayerController::playQueue(const QVector<VideoInfo> &videos,
 void PlayerController::setShortsSession(bool enabled)
 {
     m_shortsSession = enabled;
-    if (!enabled)
+    if (!enabled) {
         m_shortsLoading = false;
+        m_shortsPrevAvailable = false;
+    }
     if (!enabled && m_prefetchTimer)
         m_prefetchTimer->stop();
     if (enabled)
@@ -192,6 +195,14 @@ void PlayerController::setShortsLoading(bool loading)
     if (m_shortsLoading == loading)
         return;
     m_shortsLoading = loading;
+    emit queueChanged();
+}
+
+void PlayerController::setShortsPrevAvailable(bool available)
+{
+    if (m_shortsPrevAvailable == available)
+        return;
+    m_shortsPrevAvailable = available;
     emit queueChanged();
 }
 
@@ -235,6 +246,52 @@ void PlayerController::appendVideos(const QVector<VideoInfo> &videos)
         emit queueChanged();
         scheduleNextPrefetch();
     }
+}
+
+void PlayerController::prependVideos(const QVector<VideoInfo> &videos)
+{
+    QVector<VideoInfo> fresh;
+    fresh.reserve(videos.size());
+    for (const VideoInfo &v : videos) {
+        if (v.id.isEmpty())
+            continue;
+        bool dup = false;
+        for (const VideoInfo &q : m_queue) {
+            if (q.id == v.id) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) {
+            for (const VideoInfo &f : fresh) {
+                if (f.id == v.id) {
+                    dup = true;
+                    break;
+                }
+            }
+        }
+        if (!dup)
+            fresh.append(v);
+    }
+    if (fresh.isEmpty())
+        return;
+    const int shift = fresh.size();
+    QVector<VideoInfo> nextQueue;
+    nextQueue.reserve(shift + m_queue.size());
+    nextQueue += fresh;
+    nextQueue += m_queue;
+    m_queue = std::move(nextQueue);
+    if (m_index >= 0)
+        m_index += shift;
+    if (!m_indexStartMs.isEmpty()) {
+        QHash<int, qlonglong> shifted;
+        for (auto it = m_indexStartMs.constBegin();
+             it != m_indexStartMs.constEnd(); ++it) {
+            shifted.insert(it.key() + shift, it.value());
+        }
+        m_indexStartMs = std::move(shifted);
+    }
+    emit queueChanged();
 }
 
 bool PlayerController::removeFromQueue(int index)
@@ -286,6 +343,7 @@ void PlayerController::playLocalFile(const QString &path, const VideoInfo &info,
     m_isLocalFile = true;
     m_shortsSession = false;
     m_shortsLoading = false;
+    m_shortsPrevAvailable = false;
     m_indexStartMs.clear();
     if (startPositionMs > 0)
         m_indexStartMs.insert(0, startPositionMs);
@@ -355,6 +413,8 @@ void PlayerController::playIndex(int index)
 
 void PlayerController::startResolve(bool forceRefresh, bool allowConsumed)
 {
+    if (!m_yt)
+        return;
     disconnect(m_resolveConn);
     disconnect(m_resolveErrConn);
     const int gen = ++m_resolveGen;
@@ -631,6 +691,44 @@ bool shortsSessionSelfTest()
           "con siguiente en cola no se pide Siguiente");
     check(shouldRequestShortsNext(true, true, false),
           "en sesion cargando y sin siguiente se pide Siguiente");
+
+    PlayerController pc(nullptr, nullptr, nullptr);
+    VideoInfo s1;
+    s1.id = QStringLiteral("SHORT_CUR_1");
+    s1.isShort = true;
+    VideoInfo s2;
+    s2.id = QStringLiteral("SHORT_NXT_2");
+    s2.isShort = true;
+    pc.playQueue(QVector<VideoInfo>{s1, s2}, 0, 1500);
+    pc.setShortsPrevAvailable(true);
+    check(pc.shortsCanRequestPrev() && pc.previousAvailable(),
+          "en indice 0 con prev disponible se habilita Anterior");
+    QString prevReqId;
+    QObject::connect(&pc, &PlayerController::shortsPrevRequested,
+                     [&prevReqId](const VideoInfo &cur) { prevReqId = cur.id; });
+    pc.previousTrack();
+    check(prevReqId == QLatin1String("SHORT_CUR_1"),
+          "previousTrack en indice 0 emite shortsPrevRequested");
+
+    VideoInfo p1;
+    p1.id = QStringLiteral("SHORT_PRV_1");
+    p1.isShort = true;
+    VideoInfo p2;
+    p2.id = QStringLiteral("SHORT_PRV_2");
+    p2.isShort = true;
+    pc.prependVideos(QVector<VideoInfo>{p1, s1, p2, p1});
+    check(pc.queue().size() == 4
+              && pc.queue().at(0).id == QLatin1String("SHORT_PRV_1")
+              && pc.queue().at(1).id == QLatin1String("SHORT_PRV_2")
+              && pc.queue().at(2).id == QLatin1String("SHORT_CUR_1")
+              && pc.index() == 2
+              && pc.current().id == QLatin1String("SHORT_CUR_1")
+              && pc.hasPrevious() && !pc.shortsCanRequestPrev(),
+          "prependVideos antepone sin duplicar y desplaza el indice actual");
+    pc.stop();
+    check(!pc.shortsSession() && !pc.shortsCanRequestPrev(),
+          "stop() limpia shortsPrevAvailable");
+
     std::printf("SHORTS-SESSION SELFTEST %s\n", ok ? "OK" : "FAIL");
     return ok;
 }
@@ -678,8 +776,12 @@ void PlayerController::previous()
 void PlayerController::previousTrack()
 {
     const int p = prevPlayableIndex(m_index - 1);
-    if (p >= 0)
+    if (p >= 0) {
         playIndex(p);
+        return;
+    }
+    if (shortsCanRequestPrev())
+        emit shortsPrevRequested(current());
 }
 
 // Shuffle: randomly reorders ONLY the queue ahead of the video being
@@ -930,11 +1032,13 @@ void PlayerController::stop()
     m_lastPrefetchedNextId.clear();
     if (m_yt)
         m_yt->stopActiveStreams();
-    m_player->stop();
+    if (m_player)
+        m_player->stop();
     m_index = -1;
     m_queue.clear();
     m_shortsSession = false;
     m_shortsLoading = false;
+    m_shortsPrevAvailable = false;
     m_seekBack = 0.0;
     setPhase(QStringLiteral("stopped"));
     emit currentChanged();
