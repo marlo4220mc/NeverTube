@@ -126,6 +126,8 @@ private slots:
     void showPreviousTab();
     void openHistory();
     void resetAppData();
+    void onExportData();
+    void onImportData();
     void onNavButton(int index);
     void onRadioReadyDiscover(const QString &videoId,
                               const QVector<VideoInfo> &videos);

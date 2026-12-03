@@ -750,6 +750,16 @@ void SettingsPage::buildUI()
         return btn;
     };
 
+    QPushButton *exportBtn = addActionButton(nt::tr("settings.exportData"), false);
+    exportBtn->setProperty("dataAction", QStringLiteral("export"));
+    connect(exportBtn, &QPushButton::clicked, this,
+            [this]() { emit exportDataRequested(); });
+
+    QPushButton *importBtn = addActionButton(nt::tr("settings.importData"), false);
+    importBtn->setProperty("dataAction", QStringLiteral("import"));
+    connect(importBtn, &QPushButton::clicked, this,
+            [this]() { emit importDataRequested(); });
+
     // Clear thumbnail cache: deletes only the images saved to disk
     // (they are re-downloaded on their own when videos are shown). Touches no data nor the DB.
     QPushButton *clearBtn = addActionButton(

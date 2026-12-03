@@ -39,6 +39,7 @@
 #include "updater/update_check.h"
 #include "updater/update_selftest.h"
 #include "youtube_url.h"
+#include "data_transfer.h"
 #include "single_instance.h"
 #include "single_instance_selftest.h"
 #include "video_variant_selftest.h"
@@ -917,6 +918,9 @@ int main(int argc, char *argv[])
         // a pure function of the player response.
         return videoVariantSelfTest() ? 0 : 1;
     }
+
+    if (args.contains(QLatin1String("--selftest-data-transfer")))
+        return data_transfer::dataTransferSelfTest() ? 0 : 1;
 
     if (args.contains(QLatin1String("--selftest-mpris"))
         || args.contains(QLatin1String("--selftest-media"))) {

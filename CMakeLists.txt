@@ -154,6 +154,10 @@ add_executable(nevertube
   src/reels_filter.h
   src/youtube_url.cpp
   src/youtube_url.h
+  src/data_transfer.cpp
+  src/data_transfer.h
+  src/zip_reader.cpp
+  src/zip_reader.h
   # The built-in updater: the version of the binary, the async query of the
   # GitHub release, the download of the installer of this build with the
   # verification against SHA256SUMS.txt, and its dialog (Windows installs from

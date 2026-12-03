@@ -5,15 +5,18 @@
 #include "reels_filter.h"
 #include "system_media.h"
 #include "youtube_url.h"
+#include "data_transfer.h"
 
 #include <QAbstractButton>
 #include <QApplication>
 #include <QButtonGroup>
 #include <QCursor>
 #include <QDesktopServices>
+#include <QFileDialog>
 #include <QGuiApplication>
 #include <QHelpEvent>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -24,7 +27,9 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QSaveFile>
 #include <QScreen>
+#include <QSignalBlocker>
 #include <QShowEvent>
 #include <QStackedWidget>
 #include <QStatusBar>
@@ -41,9 +46,13 @@
 #include <QFrame>
 #include <QPointer>
 #include <QProcess>
+#include <QSqlError>
+#include <QSqlDatabase>
 #include <QTimer>
 #include <QToolTip>
 #include <functional>
+#include <utility>
+#include <QThread>
 
 #if defined(Q_OS_WIN)
 #  include <windows.h>
@@ -835,6 +844,10 @@ MainWindow::MainWindow(QWidget *parent)
                     if (t)
                         t->clear();
             });
+    connect(m_settingsPage, &SettingsPage::exportDataRequested,
+            this, &MainWindow::onExportData);
+    connect(m_settingsPage, &SettingsPage::importDataRequested,
+            this, &MainWindow::onImportData);
     // The custom Settings popup already asks for confirmation; no native
     // QMessageBox (it hijacked the pointer with a second dialog).
     connect(m_settingsPage, &SettingsPage::resetRequested,
@@ -2893,6 +2906,229 @@ void MainWindow::applyDownloadFolder()
         m_downloadsPage->setFolder(m_downloadManager->directory());
     NT_DEBUG("E2E downloads folder=%s\n",
              m_downloadManager->directory().toUtf8().constData());
+}
+
+void MainWindow::onExportData()
+{
+    QVector<data_transfer::Subscription> subscriptions;
+    for (const SubscriptionInfo &item : m_subs.all()) {
+        data_transfer::Subscription subscription;
+        subscription.url = QStringLiteral("https://www.youtube.com/channel/")
+                           + item.id;
+        subscription.name = item.title;
+        subscription.avatarUrl = item.avatar;
+        subscriptions.append(std::move(subscription));
+    }
+
+    data_transfer::NevertubeData extra;
+    for (const PlaylistItem &item : m_playlists.all()) {
+        data_transfer::Playlist playlist;
+        playlist.title = item.title;
+        playlist.videoIds = m_playlists.videoIds(item.id);
+        extra.playlists.append(std::move(playlist));
+    }
+    extra.watchLater = m_watchLater.ids();
+    for (const QString &videoId : m_history.recentIds(10000)) {
+        extra.historyBreaks.append(
+            {videoId, m_history.positionOf(videoId)});
+    }
+    extra.favorites = m_fav.ids();
+    extra.starred = m_starred.ids();
+
+    const QString path = QFileDialog::getSaveFileName(
+        this, nt::tr("settings.exportData"),
+        QStringLiteral("NeverTube-backup.json"),
+        QStringLiteral("Backup NewPipe/NeverTube (*.json)"));
+    if (path.isEmpty())
+        return;
+
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        nt::confirm(this, nt::tr("settings.exportError"), file.errorString(),
+                    nt::tr("common.accept"), []() {});
+        return;
+    }
+    const QByteArray payload = data_transfer::exportJson(
+        subscriptions, extra, nt::appVersion(), 1);
+    if (file.write(payload) != payload.size() || !file.commit()) {
+        nt::confirm(this, nt::tr("settings.exportError"), file.errorString(),
+                    nt::tr("common.accept"), []() {});
+        return;
+    }
+    const QString message = nt::tr("settings.exportSuccessBody")
+                                .arg(subscriptions.size())
+                                .arg(extra.playlists.size());
+    nt::confirm(this, nt::tr("settings.exportSuccess"), message,
+                nt::tr("common.accept"), []() {});
+}
+
+void MainWindow::onImportData()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this, nt::tr("settings.importData"), QString(),
+        QStringLiteral("Supported backups (*.json *.csv *.zip);;"
+                       "NewPipe/NeverTube JSON (*.json);;"
+                       "Google Takeout CSV (*.csv);;"
+                       "Google Takeout ZIP (*.zip)"));
+    if (path.isEmpty())
+        return;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        nt::confirm(this, nt::tr("settings.importError"), file.errorString(),
+                    nt::tr("common.accept"), []() {});
+        return;
+    }
+    const QByteArray bytes = file.readAll();
+    file.close();
+    const data_transfer::ImportResult imported =
+        data_transfer::importFile(bytes, QFileInfo(path).fileName());
+    if (!imported.error.isEmpty()) {
+        nt::confirm(this, nt::tr("settings.importError"), imported.error,
+                    nt::tr("common.accept"), []() {});
+        return;
+    }
+    if (imported.subscriptions.isEmpty() && !imported.hasNevertube) {
+        const QString reason = imported.warning.isEmpty()
+                                   ? nt::tr("settings.importError")
+                                   : imported.warning;
+        nt::confirm(this, nt::tr("settings.importError"), reason,
+                    nt::tr("common.accept"), []() {});
+        return;
+    }
+
+    const QString prompt = nt::tr("settings.importPrompt")
+                               .arg(imported.subscriptions.size())
+                               .arg(imported.nevertube.playlists.size())
+                               .arg(imported.nevertube.watchLater.size());
+    nt::confirm(this, nt::tr("settings.importData"), prompt,
+                nt::tr("settings.importData"), [this, imported]() {
+        QSqlDatabase sql = m_db.db();
+        if (!sql.transaction()) {
+            nt::confirm(this, nt::tr("settings.importError"),
+                        sql.lastError().text(), nt::tr("common.accept"),
+                        []() {});
+            return;
+        }
+
+        // Every repo add emits "changed", and Home reacts by reloading the
+        // subscription feed (a network request) and "Continue watching" (a
+        // query). With a Takeout of thousands of subscriptions and a full
+        // history that would be thousands of refresh cycles, so they stay
+        // blocked inside the transaction and are refreshed ONCE at the end.
+        const QSignalBlocker blockSubs(&m_subs);
+        const QSignalBlocker blockHistory(&m_history);
+
+        int subscriptionsAdded = 0;
+        int playlistsAdded = 0;
+        bool ok = true;
+        for (const data_transfer::Subscription &subscription :
+             imported.subscriptions) {
+            const int slash = subscription.url.lastIndexOf(QLatin1Char('/'));
+            const QString channelId = slash >= 0
+                ? subscription.url.mid(slash + 1) : subscription.url;
+            if (channelId.isEmpty())
+                continue;
+            if (!m_subs.isSubscribed(channelId))
+                ++subscriptionsAdded;
+            ok = m_subs.add(channelId, subscription.name,
+                            subscription.avatarUrl) && ok;
+            if (!ok)
+                break;
+        }
+
+        if (ok && imported.hasNevertube) {
+            // Playlists are matched by title (the backup carries no local
+            // ids), case-insensitively, so importing twice does not create
+            // "Mi lista" twice.
+            QHash<QString, QString> playlistByTitle;
+            for (const PlaylistItem &existing : m_playlists.all())
+                playlistByTitle.insert(existing.title.trimmed().toLower(),
+                                       existing.id);
+            for (const data_transfer::Playlist &source :
+                 imported.nevertube.playlists) {
+                const QString title = source.title.trimmed();
+                if (title.isEmpty())
+                    continue;
+                QString playlistId = playlistByTitle.value(title.toLower());
+                if (playlistId.isEmpty()) {
+                    playlistId = m_playlists.create(title);
+                    if (playlistId.isEmpty()) {
+                        ok = false;
+                        break;
+                    }
+                    playlistByTitle.insert(title.toLower(), playlistId);
+                    ++playlistsAdded;
+                }
+                for (const QString &videoId : source.videoIds) {
+                    if (videoId.size() != 11)
+                        continue;
+                    if (!m_playlists.contains(playlistId, videoId)
+                        && !m_playlists.addVideo(playlistId, videoId)) {
+                        ok = false;
+                        break;
+                    }
+                    VideoInfo cached;
+                    if (!m_videoCache.get(videoId, cached)) {
+                        cached.id = videoId;
+                        cached.title = videoId;
+                        ok = m_videoCache.upsert(cached) && ok;
+                    }
+                }
+                if (!ok)
+                    break;
+            }
+            for (const QString &videoId : imported.nevertube.watchLater) {
+                if (videoId.size() != 11)
+                    continue;
+                if (!m_watchLater.isWatchLater(videoId))
+                    ok = m_watchLater.toggle(videoId) && ok;
+                VideoInfo cached;
+                if (!m_videoCache.get(videoId, cached)) {
+                    cached.id = videoId;
+                    cached.title = videoId;
+                    ok = m_videoCache.upsert(cached) && ok;
+                }
+                if (!ok)
+                    break;
+            }
+            for (const QString &videoId : imported.nevertube.favorites) {
+                if (videoId.size() == 11 && !m_fav.isFavorite(videoId))
+                    ok = m_fav.toggle(videoId) && ok;
+            }
+            for (const QString &videoId : imported.nevertube.starred) {
+                if (videoId.size() == 11 && !m_starred.isStarred(videoId))
+                    ok = m_starred.toggle(videoId) && ok;
+            }
+            for (const data_transfer::HistoryEntry &entry :
+                 imported.nevertube.historyBreaks) {
+                if (entry.videoId.size() != 11)
+                    continue;
+                ok = m_history.add(entry.videoId, entry.positionMs) && ok;
+                if (!ok)
+                    break;
+            }
+        }
+
+        if (!ok || !sql.commit()) {
+            const QString error = sql.lastError().text();
+            sql.rollback();
+            nt::confirm(this, nt::tr("settings.importError"),
+                        error.isEmpty() ? nt::tr("settings.importError")
+                                        : error,
+                        nt::tr("common.accept"), []() {});
+            return;
+        }
+        if (m_library)
+            m_library->reload();
+        // One refresh, after the data is committed.
+        m_home->refreshDynamic();
+        const QString summary = nt::tr("settings.importSummary")
+                                    .arg(subscriptionsAdded)
+                                    .arg(playlistsAdded)
+                                    .arg(imported.nevertube.watchLater.size());
+        nt::confirm(this, nt::tr("settings.importSuccess"), summary,
+                    nt::tr("common.accept"), []() {});
+    });
 }
 
 void MainWindow::resetAppData()

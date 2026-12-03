@@ -2864,6 +2864,24 @@ DBs, `app_database.cpp`).
   0 or watched to the edge (`progressFraction` returns 0) still enters and only
   paints its badge; the bar is added only if `frac > 0`.
 
+## Data portability: NewPipe/Takeout export and import
+
+Settings has **Export data** and **Import data**. Export writes a
+NewPipe-compatible JSON (`subscriptions` with `service_id = 0`, plus a
+`nevertube` block with playlists, Watch later, history, favorites and starred).
+Import accepts that JSON, the Google Takeout CSV (`subscriptions.csv`) and the
+same CSV inside a `.zip`; it is **additive, idempotent and transactional** (one
+SQLite transaction, the repo signals blocked during the load and a single
+refresh at the end, so a Takeout of thousands of rows does not trigger thousands
+of home refreshes). There is **no online channel verification**: the dump is
+imported offline.
+
+The ZIP reader (`src/zip_reader.*`) is self-contained: it parses the central
+directory and inflates with its own DEFLATE (RFC 1951) decoder, so no zlib and
+no new dependency (Windows 7 / MSVC v142 stay clean). The pure parsing lives in
+`src/data_transfer.*`; both are covered by `--selftest-data-transfer`, which is
+registered in CI and in the packaging scripts.
+
 ## Conventions
 
 - UI, logic and playback separated. `PlayerController` (state/queue) vs

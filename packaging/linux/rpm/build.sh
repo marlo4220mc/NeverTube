@@ -57,7 +57,7 @@ for t in --selftest-db --selftest-discover --selftest-ssl \
          --selftest-settings-page \
          --selftest-prefetch --selftest-http-framing \
          --selftest-ump --selftest-sabr-proto --selftest-sabr-cache \
-         --selftest-functional-offline; do
+         --selftest-functional-offline --selftest-data-transfer; do
   echo "SELFTEST $t"
   ./build-rpm/nevertube "$t"
 done

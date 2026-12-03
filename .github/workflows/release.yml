@@ -1000,7 +1000,8 @@ jobs:
                            '--selftest-prefetch', '--selftest-http-framing',
                            '--selftest-ump', '--selftest-sabr-proto',
                            '--selftest-sabr-cache',
-                           '--selftest-functional-offline')) {
+                           '--selftest-functional-offline',
+                           '--selftest-data-transfer')) {
             $rc = Invoke-Selftest $t
             if ($rc -ne 0) { exit $rc }
           }
@@ -1417,7 +1418,8 @@ jobs:
                            '--selftest-prefetch', '--selftest-http-framing',
                            '--selftest-ump', '--selftest-sabr-proto',
                            '--selftest-sabr-cache',
-                           '--selftest-functional-offline')) {
+                           '--selftest-functional-offline',
+                           '--selftest-data-transfer')) {
             $rc = Invoke-Selftest $t
             if ($rc -ne 0) {
               Remove-Item dist\platforms\qoffscreen.dll -Force -ErrorAction SilentlyContinue
@@ -1809,7 +1811,8 @@ jobs:
                            '--selftest-prefetch', '--selftest-http-framing',
                            '--selftest-ump', '--selftest-sabr-proto',
                            '--selftest-sabr-cache',
-                           '--selftest-functional-offline')) {
+                           '--selftest-functional-offline',
+                           '--selftest-data-transfer')) {
             $rc = Invoke-Selftest $t
             if ($rc -ne 0) {
               Remove-Item dist\platforms\qoffscreen.dll -Force -ErrorAction SilentlyContinue
