@@ -72,6 +72,10 @@ constexpr int kQualityCount =
 // touch render or repaint.
 constexpr int kMaxPlayerHeight = 560;
 
+// Rest time before a press over a Short becomes a hold (pause while held),
+// following Qt's own press-and-hold feel. Below it the press is still a tap.
+constexpr int kShortsHoldMs = 500;
+
 // Video widths below which the control row trims
 // elements, from least to most priority (like YouTube: first the volume
 // slider, then the time labels). The sums come from the code, not by eye
@@ -1311,6 +1315,35 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
     m_shortsScrubBubble->setAlignment(Qt::AlignCenter);
     m_shortsScrubBubble->hide();
 
+    // Double-tap feedback: the "Me gusta" thumb over the video, hidden by its
+    // own timer (the scrub pill above shows the drag time instead).
+    m_shortsLikePill = new QLabel(this);
+    m_shortsLikePill->setObjectName(QStringLiteral("shortsLikePill"));
+    m_shortsLikePill->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    m_shortsLikePill->setAlignment(Qt::AlignCenter);
+    m_shortsLikePill->hide();
+    m_shortsLikeTimer = new QTimer(this);
+    m_shortsLikeTimer->setSingleShot(true);
+    m_shortsLikeTimer->setInterval(700);
+    connect(m_shortsLikeTimer, &QTimer::timeout, m_shortsLikePill,
+            &QWidget::hide);
+
+    // Hold-to-pause (desktop mouse): a press that rests on the video past
+    // kShortsHoldMs pauses the Short until the pointer is released. A drag
+    // cancels it (see the scrub arming below).
+    m_shortsHoldTimer = new QTimer(this);
+    m_shortsHoldTimer->setSingleShot(true);
+    m_shortsHoldTimer->setInterval(kShortsHoldMs);
+    connect(m_shortsHoldTimer, &QTimer::timeout, this, [this]() {
+        if (!m_shortsScrubArmed || m_shortsScrubbing)
+            return;
+        m_shortsHoldFired = true;
+        if (m_player->phase() == QLatin1String("playing")) {
+            m_shortsHoldPaused = true;
+            m_player->playPause();
+        }
+    });
+
     connect(m_shortsPrevBtn, &QPushButton::clicked, this,
             [this]() { m_player->previousTrack(); });
     connect(m_shortsNextBtn, &QPushButton::clicked, this,
@@ -1726,6 +1759,13 @@ void WatchPage::setShortsMode(bool on)
             hideShortsScrub();
             m_shortsScrubArmed = false;
             m_shortsScrubbing = false;
+            if (m_shortsHoldTimer)
+                m_shortsHoldTimer->stop();
+            if (m_shortsLikePill)
+                m_shortsLikePill->hide();
+            m_shortsHoldFired = false;
+            m_shortsHoldPaused = false;
+            m_shortsPressWasDouble = false;
         }
     }
     updateShortsInfo();
@@ -1911,6 +1951,13 @@ void WatchPage::positionShortsChrome()
         const int by = area.center().y() - bh / 2;
         m_shortsScrubBubble->move(bx, by);
     }
+    // Double-tap like feedback: centered over the video.
+    if (m_shortsLikePill && m_shortsLikePill->isVisible()) {
+        m_shortsLikePill->move(area.center().x() - m_shortsLikePill->width() / 2,
+                               area.center().y()
+                                   - m_shortsLikePill->height() / 2);
+        m_shortsLikePill->raise();
+    }
     if (m_shortsInfo->isVisible())
         m_shortsInfo->raise();
     if (m_shortsSide->isVisible())
@@ -1983,6 +2030,35 @@ void WatchPage::hideShortsScrub()
 {
     if (m_shortsScrubBubble)
         m_shortsScrubBubble->hide();
+}
+
+void WatchPage::toggleShortsLike()
+{
+    const VideoInfo v = m_player->current();
+    if (v.id.isEmpty())
+        return;
+    m_favs->toggle(v.id);
+    m_liked = m_favs->isFavorite(v.id);
+    if (m_liked)
+        m_disliked = false;
+    // In Shorts mode this repaints the overlay's like button too.
+    updateActionButtons();
+    showShortsLikePill(m_liked);
+}
+
+void WatchPage::showShortsLikePill(bool liked)
+{
+    if (!m_shortsLikePill || !m_shortsMode)
+        return;
+    const QColor color = liked ? QColor(nt::accentHex()) : nt::kMuted;
+    m_shortsLikePill->setPixmap(
+        nt::icon(nt::Icon::Thumb, color, 56).pixmap(QSize(56, 56)));
+    m_shortsLikePill->adjustSize();
+    m_shortsLikePill->show();
+    m_shortsLikePill->raise();
+    positionShortsChrome();
+    if (m_shortsLikeTimer)
+        m_shortsLikeTimer->start();
 }
 
 void WatchPage::onRelatedReady(const QString &videoId,
@@ -3046,20 +3122,44 @@ bool WatchPage::eventFilter(QObject *watched, QEvent *event)
             m_ctrlPressed = false;
             showOverlayControls();
         }
-        // Shorts: a press over the video armed either a scrub or a tap. A real
-        // scrub commits silently; a press that never moved horizontally is the
-        // tap that toggles play/pause (same single-click behavior as before,
-        // moved from press to release so the drag can win).
+        // Shorts gestures: the press over the video armed a hold/scrub/tap. The
+        // outcome is decided here, on release, so the drag wins over the tap;
+        // the precedence lives in the pure shortsGestureOutcome(). A hold
+        // resumes the Short it paused, a real scrub commits silently, a double
+        // tap undoes the play/pause of its first tap and toggles "Me gusta",
+        // anything else is the plain tap.
         if (m_shortsScrubArmed) {
-            const bool scrubbed = m_shortsScrubbing;
+            const ShortsGestureOutcome outcome = shortsGestureOutcome(
+                m_shortsHoldFired, m_shortsScrubbing, m_shortsPressWasDouble);
             m_shortsScrubArmed = false;
             m_shortsScrubbing = false;
-            if (scrubbed) {
+            m_shortsHoldFired = false;
+            m_shortsPressWasDouble = false;
+            if (m_shortsHoldTimer)
+                m_shortsHoldTimer->stop();
+            switch (outcome) {
+            case ShortsGestureOutcome::Hold:
+                if (m_shortsHoldPaused) {
+                    m_shortsHoldPaused = false;
+                    m_player->playPause();
+                }
+                break;
+            case ShortsGestureOutcome::Scrub:
                 hideShortsScrub();
-            } else if (!isControlClick(watched)) {
-                NT_DEBUG("E2E playPause phase=%s\n",
-                         m_player->phase().toUtf8().constData());
+                break;
+            case ShortsGestureOutcome::DoubleTap:
+                // The first tap of the pair already toggled play/pause: undo
+                // it so the double tap only likes.
                 m_player->playPause();
+                toggleShortsLike();
+                break;
+            case ShortsGestureOutcome::Tap:
+                if (!isControlClick(watched)) {
+                    NT_DEBUG("E2E playPause phase=%s\n",
+                             m_player->phase().toUtf8().constData());
+                    m_player->playPause();
+                }
+                break;
             }
         }
         break;
@@ -3081,11 +3181,14 @@ bool WatchPage::eventFilter(QObject *watched, QEvent *event)
         // stay still and the box goes away with your finger on it).
         if (event->type() == QEvent::MouseButtonPress && isControlClick(watched))
             m_ctrlPressed = true;
-        // Shorts scrubbing: a press over the video arms a horizontal drag that
-        // seeks the current Short and shows the preview pill. The decision
-        // between scrub and tap is taken on release (see MouseButtonRelease).
-        if (event->type() == QEvent::MouseButtonPress && m_shortsMode
-            && isVideoClick(watched) && !isControlClick(watched)) {
+        // Shorts gestures: a press (or the second click of a double tap, which
+        // Qt delivers as a double-click event) over the video arms a hold, a
+        // horizontal scrub and a tap at once. Which one it was is decided on
+        // release (see MouseButtonRelease).
+        if ((event->type() == QEvent::MouseButtonPress
+             || event->type() == QEvent::MouseButtonDblClick)
+            && m_shortsMode && isVideoClick(watched)
+            && !isControlClick(watched)) {
             const qint64 nowMs =
                 static_cast<const QMouseEvent *>(event)->timestamp();
             if (!(nowMs == m_lastVideoPressMs && gp == m_lastVideoPressPos)) {
@@ -3094,6 +3197,12 @@ bool WatchPage::eventFilter(QObject *watched, QEvent *event)
                 m_shortsScrubArmed = true;
                 m_shortsScrubbing = false;
                 m_shortsScrubOrigin = gp;
+                m_shortsPressWasDouble =
+                    (event->type() == QEvent::MouseButtonDblClick);
+                m_shortsHoldFired = false;
+                m_shortsHoldPaused = false;
+                if (m_shortsHoldTimer)
+                    m_shortsHoldTimer->start();
             }
             break;
         }
@@ -3103,8 +3212,12 @@ bool WatchPage::eventFilter(QObject *watched, QEvent *event)
                 const int dx = gp.x() - m_shortsScrubOrigin.x();
                 const int dy = gp.y() - m_shortsScrubOrigin.y();
                 if (!m_shortsScrubbing && qAbs(dx) > 12
-                    && qAbs(dx) > qAbs(dy) && shortsScrubEnabled())
+                    && qAbs(dx) > qAbs(dy) && shortsScrubEnabled()) {
                     m_shortsScrubbing = true;
+                    // A drag is not a hold: cancel the pause.
+                    if (m_shortsHoldTimer)
+                        m_shortsHoldTimer->stop();
+                }
                 if (m_shortsScrubbing) {
                     updateShortsScrub(gp.x());
                     break;

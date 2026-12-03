@@ -1198,12 +1198,22 @@ and the current one filled up to its playback fraction, like the phone app's
 bar draws a 100-segment window centered on the current one (pure
 `shortsProgressWindow()` in `models.h`), so a very long reel never turns the
 segments into sub-pixel slivers. The bar is click-through and takes no mouse
-events. **Scrubbing**: pressing the video arms a horizontal drag; once it moves
-more than 12 px it seeks the current Short and shows a time pill
-(`#shortsScrubBubble`, the `ReelScrubbedPreviewView` role) that follows the
-cursor. A press that never becomes a drag is still the tap that toggles
-play/pause (the decision moved from press to release so the drag can win).
-`--selftest-shorts-tab` checks the widgets exist and the windowing math.
+events. **Gestures** (desktop mouse; precedence hold > scrub > double tap >
+tap, pure `shortsGestureOutcome()` in `models.h`): pressing the video arms all
+three at once and the outcome is decided on **release**, so the drag wins over
+the tap. A press that rests still for 500 ms (`kShortsHoldMs`) is a **hold**:
+it pauses the Short while the pointer is held and resumes it on release (only
+if it was actually playing — holding an already-paused Short does nothing). A
+press that moves more than 12 px horizontally is a **scrub**: it seeks the
+current Short and shows a time pill (`#shortsScrubBubble`, the
+`ReelScrubbedPreviewView` role) that follows the cursor. Qt delivers the second
+click of a double click as its own `MouseButtonDblClick`, which is what tells a
+**double tap** apart from a **tap**: the double tap undoes the play/pause of its
+first tap and toggles the local "Me gusta" (the same `FavoritesRepo::toggle` as
+the overlay's like button, with a brief thumb pill `#shortsLikePill`), so a
+double tap never leaves the Short paused; a plain tap toggles play/pause.
+`--selftest-shorts-tab` checks the widgets exist, the windowing math and the
+four gesture outcomes.
 
 **Native playback of the item.** The reel feed already carries, per Short, the
 `reelWatchEndpoint.playerParams` and `reelWatchEndpoint.params` (kept in

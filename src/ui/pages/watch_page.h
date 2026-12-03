@@ -176,6 +176,12 @@ private:
     // time that position maps to inside the video area.
     void updateShortsScrub(int globalX);
     void hideShortsScrub();
+    // Toggles the local "Me gusta" of the current Short (the same action as the
+    // overlay's like button) and shows the double-tap feedback.
+    void toggleShortsLike();
+    // Brief centered feedback of a double-tap like: the thumb in the accent
+    // colour when the Short got liked, muted when it was removed.
+    void showShortsLikePill(bool liked);
     // Meta line (views · date) alone, without re-requesting the channel avatar.
     void updateMeta();
     // Writes the gear's tooltip: the active resolution if it is known, the plain
@@ -403,6 +409,17 @@ private:
     bool m_shortsScrubArmed = false;
     bool m_shortsScrubbing = false;
     QPoint m_shortsScrubOrigin = QPoint(-100000, -100000);
+    // Double-tap feedback: a large thumb over the video, hidden by its timer.
+    QLabel *m_shortsLikePill = nullptr;
+    QTimer *m_shortsLikeTimer = nullptr;
+    // Hold-to-pause: a press that rests on the video past the hold interval
+    // pauses the Short until the pointer is released. Qt classifies the second
+    // click of a double tap as its own press, which is what tells a double tap
+    // (Me gusta) apart from a tap (play/pause).
+    QTimer *m_shortsHoldTimer = nullptr;
+    bool m_shortsHoldFired = false;
+    bool m_shortsHoldPaused = false;
+    bool m_shortsPressWasDouble = false;
 
     QVector<VideoInfo> m_queue;
     int m_queueStart = -1;

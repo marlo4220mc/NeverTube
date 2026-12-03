@@ -3993,8 +3993,12 @@ bool MainWindow::shortsTabSelfTest()
             watch->findChild<QWidget *>(QStringLiteral("shortsProgress"));
         QWidget *scrubBubble =
             watch->findChild<QWidget *>(QStringLiteral("shortsScrubBubble"));
-        check(progress != nullptr && scrubBubble != nullptr,
-              "barra segmentada y burbuja de scrub existen en WatchPage");
+        QWidget *likePill =
+            watch->findChild<QWidget *>(QStringLiteral("shortsLikePill"));
+        check(progress != nullptr && scrubBubble != nullptr
+                  && likePill != nullptr,
+              "barra segmentada, burbuja de scrub y aviso de Me gusta existen en"
+              " WatchPage");
         check(!watch->shortsMode(), "WatchPage inicia fuera de modo Shorts");
         check(body && body->isVisible(),
               "cuerpo normal visible antes de entrar a Shorts");
@@ -4129,6 +4133,21 @@ bool MainWindow::shortsTabSelfTest()
               "barra segmentada: cerca del final la ventana no se sale");
         const ShortsProgressWindow empty = shortsProgressWindow(0, 0, 100);
         check(empty.count == 0, "barra segmentada: sin Shorts no hay segmentos");
+    }
+    {
+        // Shorts gesture precedence (pure): hold > scrub > double tap > tap.
+        check(shortsGestureOutcome(true, true, true)
+                  == ShortsGestureOutcome::Hold,
+              "gesto: mantener pulsado gana a todo");
+        check(shortsGestureOutcome(false, true, true)
+                  == ShortsGestureOutcome::Scrub,
+              "gesto: el arrastre gana al toque doble");
+        check(shortsGestureOutcome(false, false, true)
+                  == ShortsGestureOutcome::DoubleTap,
+              "gesto: doble toque solo cuando no hubo arrastre ni pausa");
+        check(shortsGestureOutcome(false, false, false)
+                  == ShortsGestureOutcome::Tap,
+              "gesto: un toque corto es play/pausa");
     }
 
     // 5. Endless feed fallback selection (SOFT_REFRESH -> re-seed -> bounded stop).

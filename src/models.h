@@ -180,3 +180,22 @@ inline ShortsProgressWindow shortsProgressWindow(int total, int current,
     w.first = qBound(0, current - maxSegments / 2, total - maxSegments);
     return w;
 }
+
+// Which gesture a completed press/release pair over the Shorts video is,
+// decided when the click ends so the drag can win over the tap. Precedence is
+// hold (paused while held) > scrub (horizontal drag) > double tap (Me gusta) >
+// tap (play/pause). Pure so --selftest-shorts-tab pins all four paths without
+// synthesizing Qt events.
+enum class ShortsGestureOutcome { Tap, DoubleTap, Hold, Scrub };
+
+inline ShortsGestureOutcome shortsGestureOutcome(bool holdFired, bool scrubbed,
+                                                 bool doubleClick)
+{
+    if (holdFired)
+        return ShortsGestureOutcome::Hold;
+    if (scrubbed)
+        return ShortsGestureOutcome::Scrub;
+    if (doubleClick)
+        return ShortsGestureOutcome::DoubleTap;
+    return ShortsGestureOutcome::Tap;
+}
