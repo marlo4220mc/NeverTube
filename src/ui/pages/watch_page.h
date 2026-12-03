@@ -33,6 +33,7 @@ class QEvent;
 class SeekSlider;
 class QSlider;
 class VideoListView;
+class CommentList;
 
 namespace nt { class ShortsProgressBar; }
 class PlayerContainer;
@@ -332,6 +333,8 @@ private:
     // Card grouping the description. The text is ALWAYS shown complete:
     // the 3-line collapse and the "…más"/"…menos" control were removed.
     QFrame *m_descCard = nullptr;
+    // Comments card (anonymous read). It loads lazily, on demand.
+    CommentList *m_comments = nullptr;
     VideoListView *m_nextUpList;
     // Queue counter, right-aligned next to the "A continuación" title.
     QLabel *m_queueCount = nullptr;

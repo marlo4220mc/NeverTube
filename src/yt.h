@@ -115,6 +115,15 @@ public:
     // description in the requested "hl" language, to show in the watch page
     // without touching the queue.
     void currentDetail(const QString &videoId);
+    // Comments of a video (anonymous read: the app never publishes or likes).
+    // comments() loads the first page, commentsMore() appends the next one,
+    // commentsSort() re-requests it in another order, commentReplies() the
+    // replies of one comment.
+    void comments(const QString &videoId);
+    void commentsMore(const QString &videoId, const QString &continuation);
+    void commentsSort(const QString &videoId, const QString &continuation);
+    void commentReplies(const QString &videoId, const QString &commentId,
+                        const QString &continuation);
     // Radio mode (model 3): asks for the video's RDAMVM mix queue and, if the
     // mix has more batches, radioMore() chains the next one when it runs out.
     // They arrive through radioReady().
@@ -236,6 +245,14 @@ signals:
     // the audio language is explicit (es/en/pt).
     void currentDetailReady(const QString &videoId, const QString &title,
                             const QString &description);
+    // First page of comments (total and sort menu included).
+    void commentsReady(const QString &videoId, const CommentPage &page);
+    // A later page (commentsMore/commentsSort) or the replies of a comment.
+    void commentsPageReady(const QString &videoId, const CommentBatch &batch);
+    void commentRepliesReady(const QString &videoId,
+                             const QString &parentCommentId,
+                             const CommentBatch &batch);
+    void commentsFailed(const QString &videoId);
     void homeReady(const QVector<VideoInfo> &videos);
     void homeMoreReady(const QVector<VideoInfo> &videos);
 

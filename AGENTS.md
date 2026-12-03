@@ -419,6 +419,45 @@ bar pushing the image down.
   to the top after being outside the viewport is acceptable (mpv accumulates frames
   while it does not paint).
 
+### Comments card (`src/ui/comment_list.*`): read-only and LAZY
+
+The comments of a video are shown in a card (`QFrame#commentsCard`) inside the
+Player's left column, right under `m_descCard` (`infoLay`). The app is
+anonymous: it NEVER publishes, replies nor likes on the server. It only
+**reads** what the WEB `/next` returns, and the "Me gusta" of the UI stays
+local (`FavoritesRepo`), exactly like on the rest of the app.
+
+- **Loading is lazy, and that is the whole point.** Asking for comments on every
+  video the user opens would be a request per video that may never be read
+  (against the "minimum fetch" rule of this project). The card starts
+  COLLAPSED with a single button ("Ver comentarios"); the first page is asked
+  for only when it is pressed. Changing video collapses it again
+  (`setVideoId`, called from `onCurrentChanged`) so the previous rows never
+  leak into the new one.
+- **Two requests per list.** The VISIONOS client used by `getDetail` does not
+  bring `engagementPanels`, so the comments need their own WEB `/next`:
+  `fetchComments(videoId)` first asks for the PANEL (header total, sort menu
+  and the token of the first page) and then, with that token, the first page
+  (`fetchCommentsPage`). Coming back from the panel parser the first page is
+  chained, so the person sees one loading state, not two.
+- **Own single-flight and its own `Ipv4Https`** (`m_commentsHttp`, NOT
+  `m_browseHttp`): a pending comments request must never cancel a browse or
+  a feed fetch (and vice versa). The state (`m_commentsPending`,
+  `m_commentsVideoId`, `m_commentsTokenInFlight`) is reset per video, and a
+  late response of a replaced video is dropped by the widget itself, which only
+  accepts answers whose `videoId()` equals its own.
+- **Sort** replaces the list (`replace=true`); "Mostrar más" appends; "Ver N
+  respuestas" / "Mostrar más respuestas" append under their parent comment
+  (`applyReplies`, rows keyed by comment id).
+- **Avatars** go through `ThumbnailCache` (`request`/`ready`) and are cropped
+  with `nt::circularAvatar`; while they load (or when the comment has no
+  author image) a `nt::Icon::User` glyph keeps the row from reflowing. The
+  avatars are NEVER the sprite cache of the storyboard.
+- **Text is PLAIN, never rich.** The payload carries no `runs`, so a literal
+  `<b>` in a comment is shown as text and can never be interpreted as markup.
+- **The card is hidden in Shorts mode** (it belongs to the normal video
+  surface, which is where `m_descCard` lives).
+
 ### Player controls row and icons (vector Material Symbols)
 
 The control bar is **A single row** (YouTube style): the transport
@@ -657,6 +696,7 @@ all inside `m_ctrlBar` (`#playerOverlay`):
 ./build/nevertube --selftest-update     # the updater, offline: order of two versions (SemVer + pre-release), the installer of THIS build, SHA256SUMS.txt and the SHA-256 of a file: runs in CI
 ./build/nevertube --selftest-mpris      # system media controls (MPRIS/SMTC): pure conversions + D-Bus round-trip: runs in CI
 ./build/nevertube --selftest-settings-page  # the page of Ajustes (the new section of the downloads): runs in CI
+./build/nevertube --selftest-comments   # the WEB /next comments panel (sorts, total, payload join, pages, replies) AND the state machine of the card (collapsed/page/replace/replies/notice): runs in CI
 ```
 
 The player selftest verifies invariants of the protected core without

@@ -41,6 +41,7 @@
 #include "../../playerwidget.h"
 #include "../../reels_filter.h"
 #include "../../yt.h"
+#include "../comment_list.h"
 #include "../format.h"
 #include "../icons.h"
 #include "../player_glyphs.h"
@@ -1143,6 +1144,12 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
     descLay->setSpacing(4);
     descLay->addWidget(m_descLabel);
     infoLay->addWidget(m_descCard);
+
+    // Comments card, right under the description. It asks for the first page
+    // only when the person presses "Ver comentarios" (see CommentList).
+    m_comments = new CommentList(m_thumbs, this);
+    infoLay->addWidget(m_comments);
+
     midLay->addWidget(infoWidget, 7);
 
     auto *bottomWidget = new QWidget;
@@ -1558,6 +1565,42 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
             &WatchPage::onCurrentDetailReady);
     connect(m_yt, &Yt::channelInfoReady, this,
             &WatchPage::onChannelInfo);
+    // Comments: the widget only accepts answers for the video it is showing
+    // (a late response of a replaced video must not paint the new one).
+    connect(m_yt, &Yt::commentsReady, this,
+            [this](const QString &videoId, const CommentPage &page) {
+                if (m_comments && m_comments->videoId() == videoId)
+                    m_comments->setFirstPage(page);
+            });
+    connect(m_yt, &Yt::commentsPageReady, this,
+            [this](const QString &videoId, const CommentBatch &batch) {
+                if (m_comments && m_comments->videoId() == videoId)
+                    m_comments->applyBatch(batch);
+            });
+    connect(m_yt, &Yt::commentRepliesReady, this,
+            [this](const QString &videoId, const QString &parentCommentId,
+                   const CommentBatch &batch) {
+                if (m_comments && m_comments->videoId() == videoId)
+                    m_comments->applyReplies(parentCommentId, batch);
+            });
+    connect(m_yt, &Yt::commentsFailed, this, [this](const QString &videoId) {
+        if (m_comments && m_comments->videoId() == videoId)
+            m_comments->setFailed();
+    });
+    connect(m_comments, &CommentList::loadRequested, this,
+            [this](const QString &videoId) { m_yt->comments(videoId); });
+    connect(m_comments, &CommentList::pageRequested, this,
+            [this](const QString &videoId, const QString &token, bool replace) {
+                if (replace)
+                    m_yt->commentsSort(videoId, token);
+                else
+                    m_yt->commentsMore(videoId, token);
+            });
+    connect(m_comments, &CommentList::repliesRequested, this,
+            [this](const QString &videoId, const QString &commentId,
+                   const QString &token) {
+                m_yt->commentReplies(videoId, commentId, token);
+            });
     connect(m_thumbs, &ThumbnailCache::ready, this,
             &WatchPage::onAvatarReady);
     connect(m_nextUpList, &VideoListView::videoActivated, this,
@@ -1627,6 +1670,12 @@ void WatchPage::attachPlayer()
 
 void WatchPage::onCurrentChanged()
 {
+    // New video: the comments card collapses again (its lazily loaded rows
+    // belong to the previous video).
+    if (m_comments) {
+        m_comments->setVideoId(m_player->isActive() ? m_player->current().id
+                                                    : QString());
+    }
     // New video: live detection restarts (the duration is received
     // from scratch; the previous video's state is not carried over).
     m_liveDet.reset();

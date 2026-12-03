@@ -111,6 +111,69 @@ struct PlaylistInfo
     int videoCount = 0;
 };
 
+// A comment of the watch page (anonymous: the app only READS them). Parsed
+// from the WEB /next engagement panel: the visible text lives in the
+// commentEntityPayload mutations of frameworkUpdates, keyed by commentKey.
+struct CommentInfo
+{
+    QString id;          // commentId
+    QString author;      // displayName ("@handle")
+    QString authorId;    // channelId (empty for some replies)
+    QString authorAvatarUrl;
+    QString text;        // plain text (the payload gives no runs)
+    QString publishedTime;
+    // Human like count as YouTube sends it ("110 K", "1,2 mil"). Kept as text
+    // because a translated/abbreviated number cannot be compared reliably.
+    QString likeCount;
+    int replyCount = 0;
+    // Human reply count as YouTube sends it ("755", "1,2 mil"): the number of
+    // replies is shown verbatim (translating/abbreviating it again would
+    // differ from the server).
+    QString replyCountText;
+    // 0 = top level, > 0 = reply. Replies arrive through their own
+    // continuation and are appended under the parent comment.
+    int replyLevel = 0;
+    bool isCreator = false;
+    bool isVerified = false;
+    // "Ver N respuestas" continuation: empty when the comment has none.
+    QString repliesContinuation;
+};
+
+// One entry of the "Ordenar por" menu of the comments panel
+// (sortFilterSubMenuRenderer). `token` re-requests the first page in that
+// order; `selected` marks the active one.
+struct CommentSort
+{
+    QString title;
+    QString token;
+    bool selected = false;
+};
+
+// First page of a video's comments: the list plus the "mostrar más"
+// continuation, the total count ("2,4 M", may be empty) and the sort menu.
+struct CommentPage
+{
+    QVector<CommentInfo> comments;
+    QString continuation;
+    QString totalText;
+    QVector<CommentSort> sorts;
+    // False when the /next carried no comments engagement panel: comments are
+    // disabled for the video (or the layout changed) and the card is hidden.
+    bool available = false;
+    // Message of the panel when the video does not accept comments. Empty when
+    // the panel has the normal comment section.
+    QString notice;
+};
+
+// A page of comments (a "Mostrar más" or a sort change). `replace` clears the
+// list (sort changes) instead of appending (next page).
+struct CommentBatch
+{
+    QVector<CommentInfo> comments;
+    QString continuation;
+    bool replace = false;
+};
+
 // Fallback thumbnail URL of a video, when the response/feed brings none. Only
 // for valid YouTube ids (11 characters); empty otherwise.
 inline QString fallbackThumbnailUrl(const QString &videoId)

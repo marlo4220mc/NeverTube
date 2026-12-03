@@ -488,6 +488,10 @@ jobs:
           if ($rc -ne 0) { exit $rc }
           $rc = Invoke-Selftest '--selftest-shorts-tab'
           if ($rc -ne 0) { exit $rc }
+          # Comments card (offline): the WEB /next panel parser (sorts, total,
+          # payload join) and its pages/replies are pure functions of the JSON.
+          $rc = Invoke-Selftest '--selftest-comments'
+          if ($rc -ne 0) { exit $rc }
           # Search suggestions dropdown (offline, no network): the
           # two groups, the history filtering, the discarding of late
           # responses and the panel height cap.

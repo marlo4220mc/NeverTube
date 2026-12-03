@@ -1066,6 +1066,7 @@ Innertube::Innertube(QObject *parent)
     , m_prefetchHttp(new Ipv4Https(this))
     , m_hedgeHttp(new Ipv4Https(this))
     , m_reelHttp(new Ipv4Https(this))
+    , m_commentsHttp(new Ipv4Https(this))
     , m_hedgeTimer(new QTimer(this))
 {
     m_hedgeTimer->setSingleShot(true);
@@ -1082,6 +1083,7 @@ Innertube::~Innertube()
     m_browseHttp->abort();
     m_prefetchHttp->abort();
     m_reelHttp->abort();
+    m_commentsHttp->abort();
 }
 
 bool Innertube::isBusy() const
@@ -1102,6 +1104,7 @@ void Innertube::seedVisitorData(const QString &visitorData, qint64 expiresAt)
     m_prefetchHttp->setVisitorId(visitorData);
     m_hedgeHttp->setVisitorId(visitorData);
     m_reelHttp->setVisitorId(visitorData);
+    m_commentsHttp->setVisitorId(visitorData);
     NT_DEBUG("E2E innertube visitorData persistida ida=%d\n",
              visitorData.size());
 }
@@ -1127,6 +1130,7 @@ void Innertube::rotateSession()
     m_prefetchHttp->setVisitorId(QString());
     m_hedgeHttp->setVisitorId(QString());
     m_reelHttp->setVisitorId(QString());
+    m_commentsHttp->setVisitorId(QString());
     m_reelHttp->abort();
     ++m_reelRequestGeneration;
     m_reelContinuation.clear();
@@ -2109,6 +2113,10 @@ void Innertube::dispatchPending()
     if (m_detailPending) {
         m_detailPending = false;
         requestVideoDetail();
+    }
+    if (m_commentsPending) {
+        m_commentsPending = false;
+        requestCommentsPanel();
     }
     if (m_plPending) {
         m_plPending = false;
@@ -4276,6 +4284,154 @@ bool Innertube::shortsFeedSelfTest()
     return ok;
 }
 
+bool Innertube::commentsSelfTest()
+{
+    bool ok = true;
+    const auto check = [&ok](bool cond, const char *what) {
+        std::printf("  COMMENTS %s: %s\n", cond ? "OK" : "FAIL", what);
+        ok = ok && cond;
+    };
+
+    // Initial WEB /next: the comments panel only exposes the sort menu, the
+    // total and a continuation token.
+    const QByteArray panelJson = R"JSON({
+      "engagementPanels": [
+        {"engagementPanelSectionListRenderer": {
+          "panelIdentifier": "engagement-panel-comments-section",
+          "header": {"engagementPanelTitleHeaderRenderer": {
+            "title": {"runs": [{"text": "Comentarios"}]},
+            "contextualInfo": {"runs": [{"text": "2,4 M"}]},
+            "menu": {"sortFilterSubMenuRenderer": {"subMenuItems": [
+              {"title": "Destacados", "selected": true,
+               "serviceEndpoint": {"continuationCommand": {"token": "PANEL_TOP"}}},
+              {"title": {"runs": [{"text": "Más recientes"}]},
+               "serviceEndpoint": {"continuationCommand": {"token": "PANEL_NEW"}}}
+            ]}}
+          }},
+          "content": {"sectionListRenderer": {"contents": [
+            {"itemSectionRenderer": {
+              "sectionIdentifier": "comment-item-section",
+              "contents": [{"continuationItemRenderer": {
+                "continuationEndpoint": {"continuationCommand": {"token": "PAGE1"}}}}]
+            }}
+          ]}}
+        }}
+      ]
+    })JSON";
+    QJsonObject root;
+    check(parseJsonObject(panelJson, &root), "panel JSON valido");
+    const CommentPage panel = parseCommentsPanel(root);
+    check(panel.available, "panel de comentarios detectado");
+    check(panel.totalText == QLatin1String("2,4 M"), "total del header");
+    check(panel.sorts.size() == 2
+              && panel.sorts.at(0).title == QLatin1String("Destacados")
+              && panel.sorts.at(0).selected
+              && panel.sorts.at(1).title == QStringLiteral("Más recientes")
+              && !panel.sorts.at(1).selected,
+          "menu de orden con el activo marcado");
+    check(panel.continuation == QLatin1String("PAGE1"),
+          "token de la primera pagina");
+    check(parseCommentsPanel(QJsonObject{}).available == false,
+          "sin panel los comentarios estan desactivados");
+
+    // First page: items in VISIBLE order (B then A) while the mutations come
+    // in the opposite order; each comment is joined by commentKey.
+    const QByteArray pageJson = R"JSON({
+      "onResponseReceivedEndpoints": [{"reloadContinuationItemsCommand": {
+        "continuationItems": [
+          {"commentThreadRenderer": {
+            "commentViewModel": {"commentViewModel": {
+              "commentKey": "KEY_B", "commentId": "CB"}},
+            "replies": {"commentRepliesRenderer": {"contents": [
+              {"continuationItemRenderer": {"continuationEndpoint":
+                {"continuationCommand": {"token": "REPLIES_B"}}}}]}}
+          }},
+          {"commentThreadRenderer": {
+            "commentViewModel": {"commentViewModel": {
+              "commentKey": "KEY_A", "commentId": "CA"}}
+          }},
+          {"continuationItemRenderer": {"continuationEndpoint":
+            {"continuationCommand": {"token": "MORE1"}}}}
+        ]
+      }}],
+      "frameworkUpdates": {"entityBatchUpdate": {"mutations": [
+        {"payload": {"commentEntityPayload": {
+          "key": "KEY_A",
+          "properties": {"commentId": "CA", "publishedTime": "hace 1 dia",
+            "replyLevel": 0, "content": {"content": "texto A"}},
+          "author": {"channelId": "UCA", "displayName": "@a",
+            "avatarThumbnailUrl": "https://x/a.jpg", "isCreator": true,
+            "isVerified": true},
+          "toolbar": {"likeCountNotliked": "12", "replyCount": "0"}
+        }}},
+        {"payload": {"commentEntityPayload": {
+          "key": "KEY_B",
+          "properties": {"commentId": "CB", "publishedTime": "hace 7 años",
+            "replyLevel": 0, "content": {"content": "texto B"}},
+          "author": {"channelId": "UCB", "displayName": "@b"},
+          "toolbar": {"likeCountLiked": "110 K", "replyCount": "755"}
+        }}}
+      ]}}
+    })JSON";
+    check(parseJsonObject(pageJson, &root), "pagina JSON valida");
+    const CommentBatch page = parseCommentsPage(root);
+    check(page.comments.size() == 2, "dos comentarios");
+    check(page.comments.at(0).id == QLatin1String("CB")
+              && page.comments.at(1).id == QLatin1String("CA"),
+          "orden de los items, no de las mutations");
+    check(page.comments.at(1).author == QLatin1String("@a")
+              && page.comments.at(1).text == QLatin1String("texto A")
+              && page.comments.at(1).likeCount == QLatin1String("12")
+              && page.comments.at(1).isCreator
+              && page.comments.at(1).isVerified,
+          "autor/texto/likes/creador del payload");
+    check(page.comments.at(0).likeCount == QLatin1String("110 K")
+              && page.comments.at(0).replyCount == 755
+              && page.comments.at(0).replyCountText
+                     == QLatin1String("755"),
+          "likes y respuestas del comentario B");
+    check(page.comments.at(0).repliesContinuation
+              == QLatin1String("REPLIES_B")
+              && page.comments.at(1).repliesContinuation.isEmpty(),
+          "solo el comentario con respuestas trae su continuation");
+    check(page.continuation == QLatin1String("MORE1"),
+          "token de la pagina siguiente");
+
+    // Replies page: direct commentViewModel items and the "mostrar mas
+    // respuestas" button token.
+    const QByteArray repliesJson = R"JSON({
+      "onResponseReceivedEndpoints": [{"appendContinuationItemsAction": {
+        "continuationItems": [
+          {"commentViewModel": {"commentKey": "KEY_R", "commentId": "CR"}},
+          {"continuationItemRenderer": {"button": {"buttonRenderer": {
+            "command": {"continuationCommand": {"token": "REPLIES2"}}}}}}
+        ]
+      }}],
+      "frameworkUpdates": {"entityBatchUpdate": {"mutations": [
+        {"payload": {"commentEntityPayload": {
+          "key": "KEY_R",
+          "properties": {"commentId": "CR", "replyLevel": 1,
+            "content": {"content": "respuesta"}},
+          "author": {"displayName": "@r"},
+          "toolbar": {"likeCountNotliked": "7 K"}
+        }}}
+      ]}}
+    })JSON";
+    check(parseJsonObject(repliesJson, &root), "respuestas JSON validas");
+    const CommentBatch replies = parseCommentsPage(root);
+    check(replies.comments.size() == 1
+              && replies.comments.at(0).id == QLatin1String("CR")
+              && replies.comments.at(0).replyLevel == 1
+              && replies.comments.at(0).text
+                     == QLatin1String("respuesta"),
+          "respuesta directa con su nivel");
+    check(replies.continuation == QLatin1String("REPLIES2"),
+          "boton de mas respuestas como continuation");
+
+    std::printf("COMMENTS SELFTEST %s\n", ok ? "OK" : "FAIL");
+    return ok;
+}
+
 void Innertube::fetchVideoDetail(const QString &videoId)
 {
     if (m_detailInFlight && m_detailId == videoId) {
@@ -4346,6 +4502,450 @@ void Innertube::handleVideoDetail(const QString &videoId, bool ok,
              videoId.toUtf8().constData(), video.title.size(), description.size(),
              static_cast<long long>(likeCount));
     emit videoDetailReady(video, description, likeCount);
+}
+
+// ---------------------------------------------------------------------------
+// Comments (WEB /next engagement panel). Anonymous: the app only READS them.
+// The panel of the initial /next carries the sort menu and only a continuation
+// token; the visible comments (text, likes, replies) live in the
+// commentEntityPayload mutations of frameworkUpdates, joined by commentKey.
+
+void Innertube::fetchComments(const QString &videoId)
+{
+    if (m_commentsPending && m_commentsVideoId == videoId) {
+        NT_DEBUG("E2E innertube comments single-flight id=%s\n",
+                 videoId.toUtf8().constData());
+        return;
+    }
+    m_commentsVideoId = videoId;
+    m_commentsHeaderValid = false;
+    m_commentsHeader = CommentPage{};
+    NT_DEBUG("E2E innertube fetchComments id=%s\n", videoId.toUtf8().constData());
+    if (!hasFreshVisitor()) {
+        m_commentsPending = true;
+        fetchVisitorData();
+        return;
+    }
+    requestCommentsPanel();
+}
+
+void Innertube::fetchCommentsPage(const QString &videoId,
+                                  const QString &continuation, bool replace)
+{
+    if (continuation.isEmpty())
+        return;
+    if (m_commentsTokenInFlight == continuation)
+        return;
+    m_commentsVideoId = videoId;
+    m_commentsHeaderValid = false;
+    requestCommentsContinuation(continuation, QString(), replace);
+}
+
+void Innertube::fetchCommentReplies(const QString &videoId,
+                                    const QString &commentId,
+                                    const QString &continuation)
+{
+    if (continuation.isEmpty() || commentId.isEmpty())
+        return;
+    if (m_commentsTokenInFlight == continuation)
+        return;
+    m_commentsVideoId = videoId;
+    m_commentsHeaderValid = false;
+    requestCommentsContinuation(continuation, commentId, false);
+}
+
+void Innertube::requestCommentsPanel()
+{
+    const QString videoId = m_commentsVideoId;
+    m_commentsHttp->setResult([this, videoId](int status, const QByteArray &body) {
+        handleCommentsPanel(videoId, status == 200, QString(), body);
+    });
+    m_commentsHttp->setError([this, videoId](const QString &reason) {
+        handleCommentsPanel(videoId, false, reason, QByteArray());
+    });
+    m_commentsHttp->setTimeoutMs(kPlayerTimeoutMs);
+    m_commentsHttp->setVisitorId(m_visitorData);
+
+    // WEB client: VISIONOS does not expose the comments engagement panel.
+    const QJsonObject client = webClientContext(m_visitorData, m_hl);
+    QJsonObject body{
+        {QStringLiteral("context"),
+         QJsonObject{{QStringLiteral("client"), client}}},
+        {QStringLiteral("videoId"), videoId},
+        {QStringLiteral("racyCheckOk"), true},
+        {QStringLiteral("contentCheckOk"), true},
+    };
+    const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
+    m_commentsHttp->post(kNextEndpoint, json, kChromeUA, kWebClientId,
+                         kWebClientVersion, nullptr, nullptr, nullptr);
+}
+
+void Innertube::requestCommentsContinuation(const QString &continuation,
+                                            const QString &parentCommentId,
+                                            bool replace)
+{
+    const QString videoId = m_commentsVideoId;
+    m_commentsTokenInFlight = continuation;
+    m_commentsHttp->setResult([this, videoId, parentCommentId, replace](
+                                  int status, const QByteArray &body) {
+        handleCommentsContinuation(videoId, parentCommentId, replace,
+                                   status == 200, QString(), body);
+    });
+    m_commentsHttp->setError(
+        [this, videoId, parentCommentId, replace](const QString &reason) {
+            handleCommentsContinuation(videoId, parentCommentId, replace, false,
+                                       reason, QByteArray());
+        });
+    m_commentsHttp->setTimeoutMs(kPlayerTimeoutMs);
+    m_commentsHttp->setVisitorId(m_visitorData);
+
+    const QJsonObject client = webClientContext(m_visitorData, m_hl);
+    QJsonObject body{
+        {QStringLiteral("context"),
+         QJsonObject{{QStringLiteral("client"), client}}},
+        {QStringLiteral("continuation"), continuation},
+    };
+    const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
+    m_commentsHttp->post(kNextEndpoint, json, kChromeUA, kWebClientId,
+                         kWebClientVersion, nullptr, nullptr, nullptr);
+}
+
+void Innertube::handleCommentsPanel(const QString &videoId, bool ok,
+                                    const QString &error, const QByteArray &body)
+{
+    QJsonObject root;
+    if (!ok || !parseJsonObject(body, &root)) {
+        NT_DEBUG("E2E innertube comments panel err: %s size=%d\n",
+                 error.toUtf8().constData(), body.size());
+        m_commentsHeaderValid = false;
+        emit commentsFailed(videoId);
+        return;
+    }
+    m_commentsHeader = parseCommentsPanel(root);
+    m_commentsHeaderValid = true;
+    NT_DEBUG("E2E innertube comments panel available=%d sorts=%d token=%d\n",
+             m_commentsHeader.available ? 1 : 0, m_commentsHeader.sorts.size(),
+             m_commentsHeader.continuation.size());
+    if (!m_commentsHeader.available
+        || m_commentsHeader.continuation.isEmpty()) {
+        // Comments disabled (no panel/no section) or a video with no
+        // comments: the card shows the notice (or hides itself).
+        CommentPage page = m_commentsHeader;
+        m_commentsHeaderValid = false;
+        emit commentsReady(videoId, page);
+        return;
+    }
+    // Second request: the first page behind the panel's token.
+    requestCommentsContinuation(m_commentsHeader.continuation, QString(),
+                                false);
+}
+
+void Innertube::handleCommentsContinuation(const QString &videoId,
+                                           const QString &parentCommentId,
+                                           bool replace, bool ok,
+                                           const QString &error,
+                                           const QByteArray &body)
+{
+    m_commentsTokenInFlight.clear();
+    QJsonObject root;
+    if (!ok || !parseJsonObject(body, &root)) {
+        NT_DEBUG("E2E innertube comments page err: %s size=%d\n",
+                 error.toUtf8().constData(), body.size());
+        emit commentsFailed(videoId);
+        return;
+    }
+    const CommentBatch batch = parseCommentsPage(root);
+    NT_DEBUG("E2E innertube comments page items=%d next=%d parent=%d\n",
+             batch.comments.size(), batch.continuation.size(),
+             parentCommentId.size());
+    if (!parentCommentId.isEmpty()) {
+        CommentBatch replies = batch;
+        emit commentRepliesReady(videoId, parentCommentId, replies);
+        return;
+    }
+    if (m_commentsHeaderValid) {
+        // First page of fetchComments(): merge the panel's total/sorts. The
+        // page's header (createRenderer) is not needed.
+        CommentPage page;
+        page.comments = batch.comments;
+        page.continuation = batch.continuation;
+        page.totalText = m_commentsHeader.totalText;
+        page.sorts = m_commentsHeader.sorts;
+        page.available = m_commentsHeader.available;
+        page.notice = m_commentsHeader.notice;
+        m_commentsHeaderValid = false;
+        m_commentsHeader = CommentPage{};
+        emit commentsReady(videoId, page);
+        return;
+    }
+    CommentBatch out = batch;
+    out.replace = replace;
+    emit commentsPageReady(videoId, out);
+}
+
+// The /next parsing helpers (homeTextOf/findFirstValue) live in an anonymous
+// namespace further down this file; forward-declare them here (unnamed
+// namespaces are all the same namespace within a translation unit).
+namespace {
+QString homeTextOf(const QJsonValue &val);
+QJsonValue findFirstValue(const QJsonValue &root, const QString &key);
+} // namespace
+
+// Text of a title/count node: a plain string (sort menu items) or the usual
+// runs/simpleText object.
+static QString commentText(const QJsonValue &val)
+{
+    if (val.isString())
+        return val.toString();
+    return homeTextOf(val);
+}
+
+// Token of a top-level continuationItemRenderer: the normal page form
+// (continuationEndpoint) or the button form ("Mostrar más respuestas").
+static QString commentContinuationToken(const QJsonObject &item)
+{
+    QString token = item.value(QStringLiteral("continuationEndpoint"))
+                        .toObject()
+                        .value(QStringLiteral("continuationCommand"))
+                        .toObject()
+                        .value(QStringLiteral("token"))
+                        .toString();
+    if (token.isEmpty()) {
+        token = item.value(QStringLiteral("button"))
+                    .toObject()
+                    .value(QStringLiteral("buttonRenderer"))
+                    .toObject()
+                    .value(QStringLiteral("command"))
+                    .toObject()
+                    .value(QStringLiteral("continuationCommand"))
+                    .toObject()
+                    .value(QStringLiteral("token"))
+                    .toString();
+    }
+    return token;
+}
+
+CommentPage Innertube::parseCommentsPanel(const QJsonObject &root)
+{
+    CommentPage page;
+    const QJsonArray panels =
+        root.value(QStringLiteral("engagementPanels")).toArray();
+    for (const QJsonValue &panelVal : panels) {
+        const QJsonObject panel =
+            panelVal.toObject()
+                .value(QStringLiteral("engagementPanelSectionListRenderer"))
+                .toObject();
+        if (panel.isEmpty())
+            continue;
+        const QJsonObject content =
+            panel.value(QStringLiteral("content")).toObject();
+        const QString identifier =
+            panel.value(QStringLiteral("panelIdentifier")).toString();
+        const QJsonValue sectionId =
+            findFirstValue(content, QStringLiteral("sectionIdentifier"));
+        const bool isComments =
+            identifier == QLatin1String("engagement-panel-comments-section")
+            || sectionId.toString()
+                   == QLatin1String("comment-item-section");
+        if (!isComments)
+            continue;
+        page.available = true;
+        const QJsonObject header =
+            panel.value(QStringLiteral("header"))
+                .toObject()
+                .value(QStringLiteral("engagementPanelTitleHeaderRenderer"))
+                .toObject();
+        page.totalText =
+            commentText(header.value(QStringLiteral("contextualInfo")));
+        const QJsonArray sorts =
+            header.value(QStringLiteral("menu"))
+                .toObject()
+                .value(QStringLiteral("sortFilterSubMenuRenderer"))
+                .toObject()
+                .value(QStringLiteral("subMenuItems"))
+                .toArray();
+        for (const QJsonValue &sortVal : sorts) {
+            const QJsonObject sortObj = sortVal.toObject();
+            CommentSort sort;
+            sort.title = commentText(sortObj.value(QStringLiteral("title")));
+            sort.token =
+                sortObj.value(QStringLiteral("serviceEndpoint"))
+                    .toObject()
+                    .value(QStringLiteral("continuationCommand"))
+                    .toObject()
+                    .value(QStringLiteral("token"))
+                    .toString();
+            sort.selected =
+                sortObj.value(QStringLiteral("selected")).toBool();
+            if (!sort.token.isEmpty())
+                page.sorts.append(sort);
+        }
+        const QJsonObject continuationItem =
+            findFirstValue(content, QStringLiteral("continuationItemRenderer"))
+                .toObject();
+        page.continuation = commentContinuationToken(continuationItem);
+        // Comments disabled: the section carries a message instead of threads.
+        const QJsonObject message =
+            findFirstValue(content, QStringLiteral("messageRenderer"))
+                .toObject();
+        page.notice = commentText(message.value(QStringLiteral("text")));
+        return page;
+    }
+    return page;
+}
+
+CommentBatch Innertube::parseCommentsPage(const QJsonObject &root)
+{
+    CommentBatch batch;
+    // Visible text of each comment, keyed by commentKey (and commentId as a
+    // fallback): the items only carry references; frameworkUpdates carries
+    // the payloads, in a DIFFERENT order.
+    QHash<QString, QJsonObject> byKey;
+    QHash<QString, QJsonObject> byId;
+    const QJsonArray mutations =
+        root.value(QStringLiteral("frameworkUpdates"))
+            .toObject()
+            .value(QStringLiteral("entityBatchUpdate"))
+            .toObject()
+            .value(QStringLiteral("mutations"))
+            .toArray();
+    for (const QJsonValue &mutationVal : mutations) {
+        const QJsonObject entity =
+            mutationVal.toObject()
+                .value(QStringLiteral("payload"))
+                .toObject()
+                .value(QStringLiteral("commentEntityPayload"))
+                .toObject();
+        if (entity.isEmpty())
+            continue;
+        const QJsonObject properties =
+            entity.value(QStringLiteral("properties")).toObject();
+        byKey.insert(entity.value(QStringLiteral("key")).toString(), entity);
+        byId.insert(
+            properties.value(QStringLiteral("commentId")).toString(), entity);
+    }
+
+    const auto payloadFor = [&byKey, &byId](const QJsonObject &vm) {
+        QJsonObject entity =
+            byKey.value(vm.value(QStringLiteral("commentKey")).toString());
+        if (entity.isEmpty()) {
+            entity =
+                byId.value(vm.value(QStringLiteral("commentId")).toString());
+        }
+        return entity;
+    };
+    const auto makeComment = [&payloadFor](const QJsonObject &vm,
+                                           const QJsonObject &thread) {
+        CommentInfo comment;
+        const QJsonObject entity = payloadFor(vm);
+        const QJsonObject properties =
+            entity.value(QStringLiteral("properties")).toObject();
+        const QJsonObject author =
+            entity.value(QStringLiteral("author")).toObject();
+        const QJsonObject toolbar =
+            entity.value(QStringLiteral("toolbar")).toObject();
+        comment.id = properties.value(QStringLiteral("commentId")).toString();
+        if (comment.id.isEmpty())
+            comment.id =
+                vm.value(QStringLiteral("commentId")).toString();
+        comment.author =
+            author.value(QStringLiteral("displayName")).toString();
+        comment.authorId =
+            author.value(QStringLiteral("channelId")).toString();
+        comment.authorAvatarUrl =
+            author.value(QStringLiteral("avatarThumbnailUrl")).toString();
+        comment.isCreator =
+            author.value(QStringLiteral("isCreator")).toBool();
+        comment.isVerified =
+            author.value(QStringLiteral("isVerified")).toBool();
+        comment.text = properties.value(QStringLiteral("content"))
+                           .toObject()
+                           .value(QStringLiteral("content"))
+                           .toString();
+        comment.publishedTime =
+            properties.value(QStringLiteral("publishedTime")).toString();
+        comment.replyLevel =
+            properties.value(QStringLiteral("replyLevel")).toInt();
+        // Notliked is the count shown to someone who has not liked it (every
+        // anonymous read); Liked is equal except possibly for a stale state.
+        comment.likeCount =
+            toolbar.value(QStringLiteral("likeCountNotliked")).toString();
+        if (comment.likeCount.isEmpty())
+            comment.likeCount =
+                toolbar.value(QStringLiteral("likeCountLiked")).toString();
+        comment.replyCountText =
+            toolbar.value(QStringLiteral("replyCount")).toString();
+        QString digits;
+        for (const QChar ch : comment.replyCountText) {
+            if (ch.isDigit())
+                digits.append(ch);
+        }
+        comment.replyCount = digits.toInt();
+        if (!thread.isEmpty()) {
+            const QJsonObject replies =
+                thread.value(QStringLiteral("replies"))
+                    .toObject()
+                    .value(QStringLiteral("commentRepliesRenderer"))
+                    .toObject();
+            const QJsonObject repliesItem =
+                findFirstValue(replies.value(QStringLiteral("contents")),
+                               QStringLiteral("continuationItemRenderer"))
+                    .toObject();
+            comment.repliesContinuation =
+                commentContinuationToken(repliesItem);
+        }
+        return comment;
+    };
+
+    QSet<QString> seen;
+    const auto append = [&batch, &seen](const CommentInfo &comment) {
+        if (comment.id.isEmpty() || seen.contains(comment.id))
+            return;
+        seen.insert(comment.id);
+        batch.comments.append(comment);
+    };
+
+    const QJsonArray endpoints =
+        root.value(QStringLiteral("onResponseReceivedEndpoints")).toArray();
+    for (const QJsonValue &endpointVal : endpoints) {
+        const QJsonObject endpoint = endpointVal.toObject();
+        for (auto it = endpoint.begin(); it != endpoint.end(); ++it) {
+            const QJsonObject action = it.value().toObject();
+            if (!action.contains(QStringLiteral("continuationItems")))
+                continue;
+            const QJsonArray items =
+                action.value(QStringLiteral("continuationItems")).toArray();
+            for (const QJsonValue &itemVal : items) {
+                const QJsonObject item = itemVal.toObject();
+                if (item.contains(QStringLiteral("commentThreadRenderer"))) {
+                    const QJsonObject thread =
+                        item.value(QStringLiteral("commentThreadRenderer"))
+                            .toObject();
+                    const QJsonObject vm =
+                        thread.value(QStringLiteral("commentViewModel"))
+                            .toObject()
+                            .value(QStringLiteral("commentViewModel"))
+                            .toObject();
+                    append(makeComment(vm, thread));
+                } else if (item.contains(
+                               QStringLiteral("commentViewModel"))) {
+                    // Replies page: the item IS the view model.
+                    append(makeComment(
+                        item.value(QStringLiteral("commentViewModel"))
+                            .toObject(),
+                        QJsonObject{}));
+                } else if (item.contains(
+                               QStringLiteral("continuationItemRenderer"))) {
+                    const QString token = commentContinuationToken(
+                        item.value(QStringLiteral("continuationItemRenderer"))
+                            .toObject());
+                    if (!token.isEmpty())
+                        batch.continuation = token;
+                }
+            }
+        }
+    }
+    return batch;
 }
 
 void Innertube::fetchPlaylist(const QString &playlistId, int limit)

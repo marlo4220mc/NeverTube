@@ -402,6 +402,38 @@ QLabel#watchDesc { color: @METATEXT@; font-size: 12px; background: transparent; 
 QFrame#watchDescCard {
     background: #181818; border: 1px solid @BORDER@; border-radius: 10px;
 }
+/* Comments card (anonymous read). Same "box" language as the description. */
+QFrame#commentsCard {
+    background: #181818; border: 1px solid @BORDER@; border-radius: 10px;
+}
+QLabel#commentsTitle { color: @TEXT@; font-size: 14px; font-weight: 600; }
+QLabel#commentsCount { color: @METATEXT@; font-size: 12px; }
+QPushButton#commentsSort {
+    background: transparent; border: 1px solid @BORDER@; border-radius: 6px;
+    padding: 3px 10px; color: @METATEXT@; font-size: 12px;
+}
+QPushButton#commentsSort:hover { color: @TEXT@; border-color: @SELECTION@; }
+QPushButton#commentsSort::menu-indicator { image: none; }
+QPushButton#commentsExpand { background: transparent; border: none; text-align: left;
+    padding: 0; color: @TEXT@; font-weight: 600; font-size: 13px; }
+QPushButton#commentsExpand:hover { color: @ACCENT@; }
+QLabel#commentsStatus { color: @METATEXT@; font-size: 12px; }
+QPushButton#commentsRetry, QPushButton#commentsMore {
+    background: transparent; border: none; text-align: left; padding: 0;
+    color: @METATEXT@; font-size: 12px;
+}
+QPushButton#commentsRetry:hover, QPushButton#commentsMore:hover { color: @ACCENT@; }
+QLabel#commentAuthor { color: @TEXT@; font-size: 12px; font-weight: 600; }
+QLabel#commentCreator { color: @ACCENT@; font-size: 11px; font-weight: 600; }
+QLabel#commentTime { color: @METATEXT@; font-size: 11px; }
+QLabel#commentText { color: @TEXTSOFT@; font-size: 12px; background: transparent; }
+QLabel#commentLikes { color: @METATEXT@; font-size: 11px; }
+QPushButton#commentReplies {
+    background: transparent; border: none; padding: 0;
+    color: @METATEXT@; font-size: 11px; font-weight: 600;
+}
+QPushButton#commentReplies:hover { color: @ACCENT@; }
+
 /* Bottom gradient of the collapsed description. The Channel page uses it (its
    description IS trimmed to 3 lines with "…more"); the Player no longer uses it. */
 QFrame#descFade {

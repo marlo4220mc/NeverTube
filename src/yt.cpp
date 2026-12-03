@@ -126,6 +126,8 @@ Yt::Yt(QObject *parent)
     qRegisterMetaType<PlaylistInfo>("PlaylistInfo");
     qRegisterMetaType<Innertube::ShortsFeedKind>("Innertube::ShortsFeedKind");
     qRegisterMetaType<Innertube::ShortsFeedPage>("Innertube::ShortsFeedPage");
+    qRegisterMetaType<CommentPage>("CommentPage");
+    qRegisterMetaType<CommentBatch>("CommentBatch");
 
     // /next: direct forwarding from Innertube to the rest of the app.
     connect(&m_innertube, &Innertube::relatedReady, this,
@@ -192,6 +194,14 @@ Yt::Yt(QObject *parent)
                 emit detailReady(video, description, likeCount,
                                  QVector<FormatInfo>());
             });
+    connect(&m_innertube, &Innertube::commentsReady, this,
+            &Yt::commentsReady);
+    connect(&m_innertube, &Innertube::commentsPageReady, this,
+            &Yt::commentsPageReady);
+    connect(&m_innertube, &Innertube::commentRepliesReady, this,
+            &Yt::commentRepliesReady);
+    connect(&m_innertube, &Innertube::commentsFailed, this,
+            &Yt::commentsFailed);
     // A playlist or a mix opened from a card (Search, Channel) or from "A
     // continuación": only its VIDEOS travel to the UI (the ones with a real
     // video id), and the Shorts are left out like in every other list.
@@ -325,6 +335,27 @@ void Yt::relatedVideos(const QString &videoId)
 void Yt::currentDetail(const QString &videoId)
 {
     m_innertube.fetchCurrentDetail(videoId);
+}
+
+void Yt::comments(const QString &videoId)
+{
+    m_innertube.fetchComments(videoId);
+}
+
+void Yt::commentsMore(const QString &videoId, const QString &continuation)
+{
+    m_innertube.fetchCommentsPage(videoId, continuation, false);
+}
+
+void Yt::commentsSort(const QString &videoId, const QString &continuation)
+{
+    m_innertube.fetchCommentsPage(videoId, continuation, true);
+}
+
+void Yt::commentReplies(const QString &videoId, const QString &commentId,
+                        const QString &continuation)
+{
+    m_innertube.fetchCommentReplies(videoId, commentId, continuation);
 }
 
 void Yt::radioVideos(const QString &videoId)

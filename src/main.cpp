@@ -25,6 +25,7 @@
 #include "ui/video_list_view.h"
 #include "ui/thumbnail_cache.h"
 #include "ui/pages/search_page.h"
+#include "ui/comment_list.h"
 #include "ui/theme.h"
 #include "yt.h"
 #include "yt_innertube.h"
@@ -905,6 +906,15 @@ int main(int argc, char *argv[])
         // Offline: sequenceParams of the reel feed, its parser and the
         // continuation gate are pure functions of the request/response.
         return Innertube::shortsFeedSelfTest() ? 0 : 1;
+    }
+
+    if (args.contains(QLatin1String("--selftest-comments"))) {
+        // Offline: the WEB /next comments panel and its pages are pure
+        // functions of the JSON (sorts, total, payload join, replies), plus
+        // the state machine of the card (collapsed/page/replace/replies).
+        const bool parserOk = Innertube::commentsSelfTest();
+        const bool widgetOk = CommentList::selfTest();
+        return (parserOk && widgetOk) ? 0 : 1;
     }
 
     if (args.contains(QLatin1String("--selftest-shorts-tab"))) {

@@ -255,6 +255,23 @@ public slots:
     // gusta") from the /next. videoDetailReady().
     void fetchVideoDetail(const QString &videoId);
 
+    // Comments of a video (anonymous: the app only READS them). The WEB /next
+    // exposes the comments engagement panel only as a continuation token, so
+    // fetchComments() makes two requests on its own lane: the panel (sort menu,
+    // total, first token) and the first page. fetchCommentsPage() loads a page
+    // with a token (replace = a sort change), fetchCommentReplies() the replies
+    // of a comment. Each answer goes to its own signal; parse with
+    // parseCommentsPanel()/parseCommentsPage() (also covered by
+    // --selftest-comments).
+    void fetchComments(const QString &videoId);
+    void fetchCommentsPage(const QString &videoId, const QString &continuation,
+                           bool replace);
+    void fetchCommentReplies(const QString &videoId, const QString &commentId,
+                             const QString &continuation);
+    static CommentPage parseCommentsPanel(const QJsonObject &root);
+    static CommentBatch parseCommentsPage(const QJsonObject &root);
+    static bool commentsSelfTest();
+
     // Playlist detail (POST /browse, browseId VL<id>): header + videos.
     void fetchPlaylist(const QString &playlistId, int limit = 50);
 
@@ -352,6 +369,17 @@ signals:
     // Detail of the current video (translated title/description + likes) from the /next.
     void videoDetailReady(const VideoInfo &video, const QString &description,
                           qint64 likeCount);
+    // First page of comments (total, sort menu and continuation included).
+    void commentsReady(const QString &videoId, const CommentPage &page);
+    // A later page of comments (fetchCommentsPage). replace = sort change.
+    void commentsPageReady(const QString &videoId, const CommentBatch &batch);
+    // Replies of one comment (parentCommentId) and their own continuation.
+    void commentRepliesReady(const QString &videoId,
+                             const QString &parentCommentId,
+                             const CommentBatch &batch);
+    // The comments could not be read (HTTP/JSON failure): the card offers a
+    // retry instead of going blank.
+    void commentsFailed(const QString &videoId);
     // Header + videos of a playlist.
     void playlistReady(const PlaylistInfo &info,
                        const QVector<VideoInfo> &videos);
@@ -415,6 +443,22 @@ private:
     void requestVideoDetail();
     void handleVideoDetail(const QString &videoId, bool ok,
                            const QString &error, const QByteArray &body);
+    // First comments request: WEB /next with the videoId to read the
+    // engagement panel (sorts + first continuation), then its first page.
+    void requestCommentsPanel();
+    // Continuation request of the comments lane: first/next page or replies.
+    // `parentCommentId` non-empty marks a replies request; `replace` only has
+    // meaning for pages (sort change).
+    void requestCommentsContinuation(const QString &continuation,
+                                     const QString &parentCommentId,
+                                     bool replace);
+    void handleCommentsPanel(const QString &videoId, bool ok,
+                             const QString &error, const QByteArray &body);
+    void handleCommentsContinuation(const QString &videoId,
+                                    const QString &parentCommentId,
+                                    bool replace, bool ok,
+                                    const QString &error,
+                                    const QByteArray &body);
     void requestPlaylist(bool web = false);
     void handlePlaylist(const QString &playlistId, bool ok,
                         const QString &error, const QByteArray &body);
@@ -556,6 +600,9 @@ private:
     // Own lane for the Shorts feed: the tab can ask for a page while a
     // channel tab or a /player is using m_browseHttp.
     Ipv4Https *m_reelHttp = nullptr;
+    // Own lane for comments: reading them must never delay the /player or the
+    // /next (and vice versa).
+    Ipv4Https *m_commentsHttp = nullptr;
     QTimer *m_hedgeTimer = nullptr;
     QString m_videoId;
     QString m_visitorData;
@@ -773,6 +820,18 @@ private:
     bool m_detailInFlight = false;
     bool m_detailVisitorRetried = false;
     QString m_detailId;
+    // Comments (WEB /next engagement panel + continuations). The panel wait
+    // for visitorData is tracked apart from the page requests: once the panel
+    // answered, the page/reply continuations carry the visitorData in the
+    // body and do not need a refresh.
+    bool m_commentsPending = false;
+    QString m_commentsVideoId;
+    // First page of the initial fetch, kept while its continuation is in
+    // flight so the sort menu and total survive the second request.
+    CommentPage m_commentsHeader;
+    bool m_commentsHeaderValid = false;
+    // Last continuation in flight, to drop a repeated click on the same token.
+    QString m_commentsTokenInFlight;
     // Playlist detail (browse VL<id>).
     bool m_plPending = false;
     bool m_plInFlight = false;

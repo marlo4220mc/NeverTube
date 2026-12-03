@@ -209,6 +209,8 @@ add_executable(nevertube
   src/ui/flow_layout.h
   src/ui/confirm_dialog.cpp
   src/ui/confirm_dialog.h
+  src/ui/comment_list.cpp
+  src/ui/comment_list.h
   src/ui/pages/home_page.cpp
   src/ui/pages/home_page.h
   src/ui/pages/channel_page.cpp
