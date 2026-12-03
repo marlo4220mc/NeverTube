@@ -214,7 +214,7 @@ flatpak-builder --run "$BUILD" "$MANIFEST" sh -c '
            --selftest-download --selftest-download-button \
            --selftest-download-folder --selftest-download-settings \
            --selftest-download-transport --selftest-download-resume \
-           --selftest-single-instance \
+            --selftest-single-instance --selftest-shorts-session \
            --selftest-video-url --selftest-search-url \
            --selftest-update \
            --selftest-mpris \

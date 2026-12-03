@@ -28,6 +28,9 @@ struct VideoInfo
     // is_short) so that the lists that come from the database ("Continuar
     // viendo", the history) can leave them out too.
     bool isShort = false;
+    // WEB Shorts lockups provide playerParams for the /player request. Empty
+    // for regular videos and URLs; kept in-memory with the selected queue item.
+    QString playerParams;
     // Playlist / mix the row belongs to (RD…, PL…, OLAK…): a mix does NOT have
     // a video id of its own in the modern layout, it has the id of the
     // playlist, so the row is only playable through it. Empty = plain video.
@@ -105,4 +108,21 @@ inline QString fallbackThumbnailUrl(const QString &videoId)
     return videoId.size() == 11
         ? QStringLiteral("https://i.ytimg.com/vi/%1/hqdefault.jpg").arg(videoId)
         : QString();
+}
+
+// Nominal resolution tier of a video stream: for landscape (1280x720) it is
+// height (720); for vertical Shorts (720x1280) it is the short side (720) so
+// quality caps and menus match the real tier instead of dropping a 720p Short
+// down to 360p.
+constexpr int nominalVideoHeight(int width, int height) noexcept
+{
+    if (height <= 0)
+        return 0;
+    return (width > 0 && width < height) ? width : height;
+}
+
+constexpr bool shouldRequestShortsNext(bool shortsSession, bool loading,
+                                       bool hasQueuedNext) noexcept
+{
+    return shortsSession && loading && !hasQueuedNext;
 }

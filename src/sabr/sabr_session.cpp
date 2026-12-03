@@ -285,6 +285,7 @@ void SabrSession::requestSegment(bool isVideo, int seq, SegmentCallback cb)
         pump();
         return;
     }
+    m_emptyReadaheadStreak = 0;
     m_waiters.append(Waiter{isVideo, seq, std::move(cb)});
     pump();
 }
@@ -402,7 +403,11 @@ void SabrSession::pump()
         return;
     }
 
-    if (!m_readyEmitted || m_prefetchOnly)
+    if (!m_readyEmitted || m_prefetchOnly || m_emptyReadaheadStreak >= 2)
+        return;
+    if (m_video.totalSegments > 0 && m_audio.totalSegments > 0
+        && m_video.segments.size() >= m_video.totalSegments
+        && m_audio.segments.size() >= m_audio.totalSegments)
         return;
 
     const qint64 playheadMs = qMax(
@@ -766,6 +771,10 @@ void SabrSession::finishHttpResponse(bool canKeepAlive)
     } else {
         m_emptyStreak = 0;
     }
+    if (m_newSegmentsInReq == 0 && m_waiters.isEmpty())
+        ++m_emptyReadaheadStreak;
+    else if (m_newSegmentsInReq > 0)
+        m_emptyReadaheadStreak = 0;
 
     maybeBuildPlaylistsAndEmitReady();
     fulfillWaiters();

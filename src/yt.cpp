@@ -150,13 +150,15 @@ Yt::Yt(QObject *parent)
             &Yt::channelInfoReady);
     connect(&m_innertube, &Innertube::channelTabReady, this,
             [this](const QString &channelId, const QString &tab,
-                   const QVector<VideoInfo> &videos, bool) {
+                   const QVector<VideoInfo> &videos, bool hasMore) {
                 QVector<VideoInfo> valid;
+                const bool allowShorts = (tab == QLatin1String("shorts"));
                 for (const VideoInfo &v : videos) {
-                    if (v.isPlaylistEntry() || (v.id.size() == 11 && !v.isShort))
+                    if (v.isPlaylistEntry()
+                        || (v.id.size() == 11 && (allowShorts || !v.isShort)))
                         valid.append(v);
                 }
-                emit channelTabVideosFinished(channelId, tab, valid);
+                emit channelTabVideosFinished(channelId, tab, valid, hasMore);
             });
     connect(&m_innertube, &Innertube::videoDetailReady, this,
             [this](const VideoInfo &video, const QString &description,
@@ -201,7 +203,9 @@ Yt::Yt(QObject *parent)
                     const QJsonObject f = val.toObject();
                     const QString mime =
                         f.value(QStringLiteral("mimeType")).toString();
-                    const int h = f.value(QStringLiteral("height")).toInt(0);
+                    const int w = f.value(QStringLiteral("width")).toInt(0);
+                    const int h = nominalVideoHeight(
+                        w, f.value(QStringLiteral("height")).toInt(0));
                     if (mime.startsWith(QLatin1String("video/")) && h > 0
                         && !heights.contains(h))
                         heights.append(h);
@@ -406,6 +410,23 @@ void Yt::channelTabVideos(const QString &channelId, const QString &tab, int limi
         m_innertube.fetchChannelTabMore(channelId, tab, limit);
 }
 
+void Yt::channelShortsMore(const QString &channelId)
+{
+    m_innertube.fetchChannelTabMore(channelId, QStringLiteral("shorts"), 50);
+}
+
+bool Yt::channelShortsHasMore(const QString &channelId) const
+{
+    return m_innertube.hasChannelTabContinuation(
+        channelId, QStringLiteral("shorts"));
+}
+
+bool Yt::channelShortsCanRequestMore(const QString &channelId) const
+{
+    return m_innertube.canContinueChannelTab(
+        channelId, QStringLiteral("shorts"));
+}
+
 void Yt::channelInfo(const QString &channelId)
 {
     m_innertube.fetchChannelInfo(channelId);
@@ -418,18 +439,45 @@ void Yt::getDetail(const QString &videoId)
     m_innertube.fetchVideoDetail(videoId);
 }
 
+void Yt::getShortsSource(const QString &videoId)
+{
+    auto *guard = new QObject(this);
+    connect(&m_innertube, &Innertube::videoDetailReady, guard,
+            [this, guard, videoId](const VideoInfo &video,
+                                   const QString &description, qint64 likes) {
+                if (video.id != videoId)
+                    return;
+                guard->deleteLater();
+                Q_UNUSED(description);
+                Q_UNUSED(likes);
+                VideoInfo result = video;
+                result.isShort = true;
+                emit shortsSourceReady(result);
+            });
+    connect(&m_innertube, &Innertube::failed, guard,
+            [this, guard, videoId](const QString &id, const QString &) {
+                if (id != videoId)
+                    return;
+                guard->deleteLater();
+                emit shortsSourceFailed(videoId);
+            });
+    m_innertube.fetchVideoDetail(videoId);
+}
+
 void Yt::resolveStream(const QString &videoId, int maxHeight,
-                       bool forceRefresh, bool allowConsumed)
+                       bool forceRefresh, bool allowConsumed,
+                       const QString &playerParams)
 {
     const int winning = m_winningClient.value(videoId, kResolveUnknown);
     NT_DEBUG("E2E resolveStream id=%s maxH=%d winner=%d refresh=%d reuse=%d\n",
              videoId.toUtf8().constData(), maxHeight, winning,
              int(forceRefresh), int(allowConsumed));
     resolveViaInnertube(videoId, maxHeight, winning, forceRefresh,
-                        allowConsumed);
+                        allowConsumed, playerParams);
 }
 
-void Yt::prefetchStream(const QString &videoId, int maxHeight)
+void Yt::prefetchStream(const QString &videoId, int maxHeight,
+                        const QString &playerParams)
 {
     m_prefetchHeights.insert(videoId, maxHeight);
     if (m_prefetchHeights.size() > 32) {
@@ -437,7 +485,8 @@ void Yt::prefetchStream(const QString &videoId, int maxHeight)
         m_prefetchHeights.insert(videoId, maxHeight);
     }
     m_innertube.prefetchPlayer(videoId, maxHeight,
-                               m_codecProfile == CodecProfile::Modern);
+                               m_codecProfile == CodecProfile::Modern,
+                               playerParams);
 }
 
 void Yt::clearPrefetchedSabr()
@@ -518,7 +567,8 @@ void Yt::requestAdaptiveFormats(const QString &videoId, bool forceRefresh)
 
 void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
                              int preferredClient, bool forceRefresh,
-                             bool allowConsumed)
+                             bool allowConsumed,
+                             const QString &playerParams)
 {
     auto *guard = new QObject(this);
     auto *innTube = &m_innertube;
@@ -564,15 +614,16 @@ void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
                     StreamInfo s;
                     s.url = origin + QStringLiteral("/sabr/") + sid
                         + QStringLiteral("/master.m3u8");
-                    s.label = QString::number(sess->videoHeight())
-                        + QLatin1Char('p');
-                    s.height = sess->videoHeight();
+                    const int nomH = nominalVideoHeight(
+                        sess->config().videoWidth, sess->config().videoHeight);
+                    s.label = QString::number(nomH) + QLatin1Char('p');
+                    s.height = nomH;
                     s.multipleUrls = false;
                     s.canBeLive = false;
                     s.isLive = false;
                     m_winningClient[videoId] = winClient;
                     NT_DEBUG("E2E sabr prefetch emit %dp url=%s\n",
-                             sess->videoHeight(), s.url.toUtf8().constData());
+                             nomH, s.url.toUtf8().constData());
                     guard->deleteLater();
                     emit streamReady(s);
                 };
@@ -592,7 +643,7 @@ void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
                         });
                 connect(sess, &sabr::SabrSession::failed, guard,
                         [this, guard, videoId, maxHeight, preferredClient,
-                         forceRefresh, allowConsumed, gen, sess](
+                         playerParams, forceRefresh, allowConsumed, gen, sess](
                             const QString &reason) {
                             sess->deleteLater();
                             if (m_sabrBlockedIds.size() > 64)
@@ -605,7 +656,7 @@ void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
                             guard->deleteLater();
                             resolveViaInnertube(videoId, maxHeight,
                                                 preferredClient, forceRefresh,
-                                                allowConsumed);
+                                                allowConsumed, playerParams);
                         });
                 return;
             }
@@ -846,17 +897,20 @@ void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
                                     StreamInfo s;
                                     s.url = origin + QStringLiteral("/sabr/")
                                         + sid + QStringLiteral("/master.m3u8");
+                                    const int nomH = nominalVideoHeight(
+                                        sabrCfg.videoWidth,
+                                        sabrCfg.videoHeight);
                                     s.label =
-                                        QString::number(sabrCfg.videoHeight)
+                                        QString::number(nomH)
                                         + QLatin1Char('p');
-                                    s.height = sabrCfg.videoHeight;
+                                    s.height = nomH;
                                     s.multipleUrls = false;
                                     s.canBeLive = false;
                                     s.isLive = false;
                                     m_winningClient[videoId] =
                                         innTube->lastWinClient();
                                     NT_DEBUG("E2E sabr emit %dp url=%s\n",
-                                             sabrCfg.videoHeight,
+                                             nomH,
                                              s.url.toUtf8().constData());
                                     guard->deleteLater();
                                     emit streamReady(s);
@@ -894,7 +948,9 @@ void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
                             continue;
                         if (f.value(QStringLiteral("url")).toString().isEmpty())
                             continue;
-                        const int h = f.value(QStringLiteral("height")).toInt();
+                        const int w = f.value(QStringLiteral("width")).toInt();
+                        const int h = nominalVideoHeight(
+                            w, f.value(QStringLiteral("height")).toInt());
                         if (h <= 0 || h > maxHeight)
                             continue;
                         if (f.value(QStringLiteral("initRange")).toObject().isEmpty())
@@ -985,7 +1041,8 @@ void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
                 finishHls(hlsUrl, heights);
             });
 
-    m_innertube.fetchHls(videoId, preferredClient, forceRefresh, allowConsumed);
+    m_innertube.fetchHls(videoId, preferredClient, forceRefresh, allowConsumed,
+                         playerParams);
 }
 
 void Yt::trackSabrSession(const QString &sessionId, sabr::SabrSession *session)
@@ -1039,7 +1096,9 @@ bool Yt::buildSabrConfig(const QString &videoId, const QJsonArray &formats,
             hasMp4Vp9 = true;
         if (m_noAv1 && mime.contains(QLatin1String("av01")))
             continue;
-        const int h = f.value(QStringLiteral("height")).toInt();
+        const int w = f.value(QStringLiteral("width")).toInt();
+        const int h = nominalVideoHeight(
+            w, f.value(QStringLiteral("height")).toInt());
         if (h <= 0 || h > maxHeight)
             continue;
         const int score = codecRankedScore(h, mime);
@@ -1248,7 +1307,9 @@ int Yt::edgeHeight(const QJsonArray &formats, int maxHeight)
         if (f.value(QStringLiteral("url")).toString().isEmpty())
             continue;
         const QString mime = f.value(QStringLiteral("mimeType")).toString();
-        const int h = f.value(QStringLiteral("height")).toInt();
+        const int w = f.value(QStringLiteral("width")).toInt();
+        const int h = nominalVideoHeight(
+            w, f.value(QStringLiteral("height")).toInt());
         if (!mime.startsWith(QLatin1String("video/")) || h <= 0)
             continue;
         if (h > maxHeight)
@@ -1293,7 +1354,9 @@ QString Yt::buildEdgeMaster(const QString &videoId,
         if (f.value(QStringLiteral("url")).toString().isEmpty())
             continue; // signed entries (signatureCipher) without decrypting
         const QString mime = f.value(QStringLiteral("mimeType")).toString();
-        const int h = f.value(QStringLiteral("height")).toInt();
+        const int w = f.value(QStringLiteral("width")).toInt();
+        const int h = nominalVideoHeight(
+            w, f.value(QStringLiteral("height")).toInt());
         if (mime.startsWith(QLatin1String("video/")) && h > 0) {
             if (h > maxHeight)
                 continue;
@@ -1449,8 +1512,11 @@ QString Yt::buildFilteredMaster(const QString &videoId,
                 const int comma = rest.indexOf(QLatin1Char(','));
                 const QString dim = comma >= 0 ? rest.left(comma) : rest;
                 const int x = dim.indexOf(QLatin1Char('x'));
-                if (x >= 0)
-                    height = dim.mid(x + 1).toInt();
+                if (x >= 0) {
+                    const int w = dim.left(x).toInt();
+                    const int rawH = dim.mid(x + 1).toInt();
+                    height = nominalVideoHeight(w, rawH);
+                }
             }
             // Keep only ONE variant: the best by preferred codec and
             // height (<= maxHeight). Reduces mpv from 22 sub-playlists (~20s) to 1
@@ -1528,7 +1594,9 @@ QString Yt::av1HlsPlaylist(const QJsonArray &adaptiveFormats, int maxHeight,
             continue;
         if (f.value(QStringLiteral("url")).toString().isEmpty())
             continue;
-        const int h = f.value(QStringLiteral("height")).toInt();
+        const int w = f.value(QStringLiteral("width")).toInt();
+        const int h = nominalVideoHeight(
+            w, f.value(QStringLiteral("height")).toInt());
         if (h <= 0 || h > maxHeight)
             continue;
         if (f.value(QStringLiteral("initRange")).toObject().isEmpty())

@@ -893,6 +893,9 @@ int main(int argc, char *argv[])
         return reelFilterSelfTest() ? 0 : 1;
     }
 
+    if (args.contains(QLatin1String("--selftest-shorts-session")))
+        return shortsSessionSelfTest() ? 0 : 1;
+
     if (args.contains(QLatin1String("--selftest-variants"))) {
         // Offline: the variants of a video (height, codec and real size) are
         // a pure function of the player response.

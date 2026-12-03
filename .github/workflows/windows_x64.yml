@@ -393,7 +393,7 @@ jobs:
                            '--selftest-download-settings',
                            '--selftest-download-transport',
                            '--selftest-download-resume',
-                           '--selftest-single-instance',
+                            '--selftest-single-instance', '--selftest-shorts-session',
                            '--selftest-video-url',
                            '--selftest-search-url',
                            '--selftest-update',

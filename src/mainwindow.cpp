@@ -900,10 +900,12 @@ MainWindow::MainWindow(QWidget *parent)
     // history). The queue is a single item with only the id: the title,
     // channel and the rest arrive from /next.
     connect(m_search, &SearchPage::videoUrlRequested, this,
-            [this](const QString &videoId, const QString &) {
+            [this](const QString &videoId, const QString &rawUrl) {
                 m_searchUrlId = videoId;
                 VideoInfo v;
                 v.id = videoId;
+                v.isShort = rawUrl.contains(QLatin1String("/shorts/"),
+                                            Qt::CaseInsensitive);
                 openWatch(QVector<VideoInfo>{v}, 0);
             });
     // ...and the history gets the NAME, not the address: applyCurrentDetail
@@ -929,7 +931,25 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_channel, &ChannelPage::backRequested, this,
             &MainWindow::showPreviousTab);
     connect(m_channel, &ChannelPage::openRequested, this,
-            &MainWindow::openWatch);
+            [this](const QVector<VideoInfo> &videos, int startIndex) {
+                if (startIndex >= 0 && startIndex < videos.size()
+                    && videos.at(startIndex).isShort) {
+                    m_shortsChannelId = videos.at(startIndex).channelId;
+                    m_shortsSeen.clear();
+                    for (const VideoInfo &v : videos)
+                        m_shortsSeen.insert(v.id);
+                    m_shortsMoreInFlight = false;
+                    m_shortsAdvancePending = false;
+                    m_player.setShortsSession(true);
+                    openWatch(videos, startIndex);
+                    m_player.setShortsLoading(
+                        m_yt->channelShortsHasMore(m_shortsChannelId));
+                    return;
+                }
+                m_shortsChannelId.clear();
+                m_player.setShortsSession(false);
+                openWatch(videos, startIndex);
+            });
     connect(m_channel, &ChannelPage::playlistRequested, this, [this](const QString &playlistId) {
         m_preferredPlaylistVideoId.clear();
         m_yt->playlistVideos(playlistId);
@@ -969,9 +989,18 @@ MainWindow::MainWindow(QWidget *parent)
                 m_pages->setCurrentWidget(m_channel);
             });
     connect(m_library, &LibraryPage::openRequested, this,
-            &MainWindow::openWatch);
+            [this](const QVector<VideoInfo> &videos, int startIndex) {
+                m_shortsChannelId.clear();
+                m_player.setShortsSession(false);
+                openWatch(videos, startIndex);
+            });
     connect(m_library, &LibraryPage::resumeRequested, this,
-            &MainWindow::openWatchResume);
+            [this](const QVector<VideoInfo> &videos, int startIndex,
+                   qlonglong pos) {
+                m_shortsChannelId.clear();
+                m_player.setShortsSession(false);
+                openWatchResume(videos, startIndex, pos);
+            });
     connect(m_library, &LibraryPage::playlistRequested, this,
             [this](const QString &playlistId, const QString &title) {
                 openPlaylist(playlistId, title);
@@ -979,7 +1008,11 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_playlist, &PlaylistPage::backRequested, this,
             &MainWindow::showPreviousTab);
     connect(m_playlist, &PlaylistPage::openRequested, this,
-            &MainWindow::openWatch);
+            [this](const QVector<VideoInfo> &videos, int startIndex) {
+                m_shortsChannelId.clear();
+                m_player.setShortsSession(false);
+                openWatch(videos, startIndex);
+            });
     // Row options button on the three surfaces without repos: the shared menu
     // is shown from the window, a single implementation.
     connect(m_search, &SearchPage::rowMenuRequested, this,
@@ -1071,6 +1104,8 @@ MainWindow::MainWindow(QWidget *parent)
                 const VideoInfo cur = m_player.current();
                 if (cur.id.isEmpty() || cur.id.size() != 11)
                     return;
+                if (cur.isShort || m_player.shortsSession())
+                    return;
                 if (nextMode() == NextMode::Radio)
                     return;
                 if (m_discoverRadios.hasRadio(cur.id))
@@ -1091,6 +1126,102 @@ MainWindow::MainWindow(QWidget *parent)
                 updateDownloadPlaybackState();
                 m_home->setCurrentVideoId(m_player.current().id);
                 // When the video changes, copy to the Home cache if needed
+            });
+    connect(&m_player, &PlayerController::shortsNextRequested, this,
+            [this](const VideoInfo &current) {
+                if (m_shortsChannelId.isEmpty()) {
+                    if (!current.channelId.isEmpty())
+                        m_shortsChannelId = current.channelId;
+                    else {
+                        // An isolated link: resolve /next once to learn the
+                        // channel. A click while that probe is in flight must
+                        // not be lost: it stays pending for the page load.
+                        m_shortsAdvancePending = true;
+                        if (m_shortsMoreInFlight)
+                            return;
+                        m_shortsMoreInFlight = true;
+                        m_player.setShortsLoading(true);
+                        m_yt->getShortsSource(current.id);
+                        return;
+                    }
+                }
+                m_shortsAdvancePending = true;
+                if (m_shortsMoreInFlight)
+                    return;
+                m_shortsMoreInFlight = true;
+                m_player.setShortsLoading(
+                    m_yt->channelShortsCanRequestMore(m_shortsChannelId));
+                m_yt->channelShortsMore(m_shortsChannelId);
+            });
+    connect(m_yt, &Yt::shortsSourceReady, this,
+            [this](const VideoInfo &video) {
+                if (!m_player.shortsSession()
+                    || video.id != m_player.current().id)
+                    return;
+                m_player.applyCurrentDetail(video);
+                if (video.channelId.isEmpty()) {
+                    m_shortsMoreInFlight = false;
+                    m_shortsAdvancePending = false;
+                    m_player.setShortsLoading(false);
+                    return;
+                }
+                m_shortsChannelId = video.channelId;
+                m_shortsSeen.insert(video.id);
+                m_shortsMoreInFlight = true;
+                m_player.setShortsLoading(
+                    m_yt->channelShortsCanRequestMore(m_shortsChannelId));
+                m_yt->channelTabVideos(m_shortsChannelId,
+                                       QStringLiteral("shorts"), 50);
+            });
+    connect(m_yt, &Yt::shortsSourceFailed, this,
+            [this](const QString &videoId) {
+                if (!m_player.shortsSession()
+                    || videoId != m_player.current().id)
+                    return;
+                m_shortsMoreInFlight = false;
+                m_shortsAdvancePending = false;
+                m_player.setShortsLoading(false);
+            });
+    connect(m_yt, &Yt::channelTabVideosFinished, this,
+            [this](const QString &channelId, const QString &tab,
+                   const QVector<VideoInfo> &videos, bool hasMore) {
+                if (tab != QLatin1String("shorts") || !m_player.shortsSession()
+                    || channelId != m_shortsChannelId)
+                    return;
+                m_shortsMoreInFlight = false;
+                const bool advancePending = m_shortsAdvancePending;
+                m_shortsAdvancePending = false;
+                QVector<VideoInfo> fresh;
+                for (const VideoInfo &v : videos) {
+                    if (v.isShort && v.id == m_player.current().id
+                        && m_player.current().playerParams.isEmpty()) {
+                        m_player.setCurrentPlayerParams(v.playerParams);
+                    }
+                    if (v.isShort && !m_shortsSeen.contains(v.id)) {
+                        m_shortsSeen.insert(v.id);
+                        fresh.append(v);
+                    }
+                }
+                m_player.appendVideos(fresh);
+                if (!fresh.isEmpty() && advancePending)
+                    m_player.next();
+                const bool moreAvailable =
+                    hasMore && m_yt->channelShortsHasMore(channelId);
+                m_player.setShortsLoading(
+                    moreAvailable
+                    && m_yt->channelShortsCanRequestMore(channelId));
+                if (fresh.isEmpty() && moreAvailable) {
+                    // A continuation page can be all duplicates: keep asking.
+                    // The advance the user already asked for stays pending for
+                    // the page that finally brings a new Short.
+                    m_shortsAdvancePending = advancePending;
+                    m_shortsMoreInFlight = true;
+                    m_yt->channelShortsMore(m_shortsChannelId);
+                } else if (!moreAvailable && fresh.isEmpty()) {
+                    m_player.setShortsSession(false);
+                    m_shortsChannelId.clear();
+                    m_shortsAdvancePending = false;
+                }
             });
     connect(&m_player, &PlayerController::metadataChanged, this,
             [this]() { updateMiniBar(); });
@@ -2543,6 +2674,22 @@ void MainWindow::startHwProbe()
 
 void MainWindow::openWatch(const QVector<VideoInfo> &videos, int startIndex)
 {
+    const bool shorts = startIndex >= 0 && startIndex < videos.size()
+        && videos.at(startIndex).isShort;
+    if (!shorts) {
+        m_shortsChannelId.clear();
+        m_shortsMoreInFlight = false;
+        m_player.setShortsSession(false);
+    } else {
+        m_shortsSeen.clear();
+        for (const VideoInfo &v : videos)
+            if (v.isShort)
+                m_shortsSeen.insert(v.id);
+        m_shortsMoreInFlight = false;
+        m_shortsAdvancePending = false;
+        m_player.setShortsSession(true);
+        m_player.setShortsLoading(true);
+    }
     openWatchAt(videos, startIndex, 0);
 }
 
@@ -2640,7 +2787,8 @@ void MainWindow::openWatchAt(const QVector<VideoInfo> &videos, int startIndex,
     m_currentTab = 3;
     m_pages->setCurrentIndex(3);
     const NextMode mode = nextMode();
-    if (mode == NextMode::Radio && !m_openingPlaylist) {
+    const bool startingShorts = videos.at(startIndex).isShort;
+    if (mode == NextMode::Radio && !m_openingPlaylist && !startingShorts) {
         // Radio mode: open with only the clicked video and generate the queue
         // of the RDAMVM mix for "A continuación". An explicit click from
         // outside the list (search, home, channel, history, library) triggers the radio;
@@ -2716,14 +2864,35 @@ void MainWindow::playVideo(const QString &url)
         return;
     VideoInfo v;
     v.id = id;
+    v.isShort = url.contains(QLatin1String("/shorts/"), Qt::CaseInsensitive);
+    if (v.isShort) {
+        m_shortsChannelId.clear();
+        m_shortsSeen.clear();
+        m_shortsSeen.insert(id);
+        m_shortsMoreInFlight = false;
+        m_shortsAdvancePending = false;
+        m_player.setShortsSession(true);
+    } else {
+        m_shortsChannelId.clear();
+        m_player.setShortsSession(false);
+    }
     // New instance after a gated-session restart: resumes where it was cut
     // off (a single video: the queue is not restored).
     if (m_gateResumeMs > 0) {
+        if (v.isShort) {
+            m_player.setShortsLoading(true);
+            m_yt->getShortsSource(v.id);
+        }
         openWatchResume(QVector<VideoInfo>{v}, 0, m_gateResumeMs);
         m_gateResumeMs = 0;
         return;
     }
+    if (v.isShort) {
+        m_player.setShortsLoading(true);
+    }
     openWatch(QVector<VideoInfo>{v}, 0);
+    if (v.isShort)
+        m_yt->getShortsSource(v.id);
 }
 
 void MainWindow::onRecoveryExhausted()

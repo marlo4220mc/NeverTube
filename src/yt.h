@@ -57,16 +57,22 @@ public:
     void channelVideos(const QString &channelId, int limit = 20);
     void channelTabVideos(const QString &channelId, const QString &tab,
                           int limit = 100, int offset = 0);
+    void channelShortsMore(const QString &channelId);
+    bool channelShortsHasMore(const QString &channelId) const;
+    bool channelShortsCanRequestMore(const QString &channelId) const;
     void channelInfo(const QString &channelId);
     void getDetail(const QString &videoId);
+    void getShortsSource(const QString &videoId);
     // forceRefresh=true re-resolves with the POST /player even if there is a
     // session cache for the video (fresh signed URLs; see Innertube::fetchHls).
     // allowConsumed=true reuses an already-played entry (quality switches).
     void resolveStream(const QString &videoId, int maxHeight,
-                       bool forceRefresh = false, bool allowConsumed = false);
+                       bool forceRefresh = false, bool allowConsumed = false,
+                       const QString &playerParams = QString());
     // Background prefetch of stream metadata (and master/sidx) on an isolated
     // transport lane.
-    void prefetchStream(const QString &videoId, int maxHeight);
+    void prefetchStream(const QString &videoId, int maxHeight,
+                        const QString &playerParams = QString());
 
     // Asks for the ADAPTIVE FORMATS of a video (the ones with a direct URL,
     // the initRange and the indexRange of each one) and emits them as
@@ -156,8 +162,13 @@ signals:
     void suggestReady(const QString &query, const QVector<Suggestion> &suggestions);
     void channelVideosFinished(const QVector<VideoInfo> &videos);
     void channelTabVideosFinished(const QString &channelId, const QString &tab,
-                                  const QVector<VideoInfo> &videos);
+                                  const QVector<VideoInfo> &videos,
+                                  bool hasMore);
     void channelInfoReady(const ChannelInfo &channel);
+    void shortsSourceReady(const VideoInfo &video);
+    // /next could not describe the Short (unavailable, network): the channel
+    // is unknown and "Siguiente" must stop saying it is loading.
+    void shortsSourceFailed(const QString &videoId);
     void detailReady(const VideoInfo &video, const QString &description,
                      qint64 likeCount, const QVector<FormatInfo> &formats);
     // getDetail did not get valid metadata from the /next (video unavailable or
@@ -206,7 +217,8 @@ signals:
 private:
     void resolveViaInnertube(const QString &videoId, int maxHeight,
                              int preferredClient, bool forceRefresh = false,
-                             bool allowConsumed = false);
+                             bool allowConsumed = false,
+                             const QString &playerParams = QString());
     QString buildFilteredMaster(const QString &videoId,
                                 const QByteArray &masterBody, int maxHeight);
     // Local synthetic HLS to play AV1 through the HLS path (YouTube does not
@@ -275,6 +287,7 @@ private:
     // Innertube client that managed to play each video (index >= 0). Used to
     // give it priority when changing resolution (re-resolving the same video).
     QHash<QString, int> m_winningClient;
+    friend bool reelFilterSelfTest();
 };
 
 // Self-test of the real feed chain in Yt: channel through Innertube →

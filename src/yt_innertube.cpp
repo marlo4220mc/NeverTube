@@ -27,6 +27,7 @@
 #include <cstdio>
 #include <algorithm>
 #include <functional>
+#include <limits>
 #include <utility>
 
 #include "debug.h"
@@ -174,8 +175,9 @@ QVector<int> videoHeights(const QJsonObject &streamingData)
         const QJsonObject f = entry.toObject();
         const int width = f.value(QStringLiteral("width")).toInt();
         const int height = f.value(QStringLiteral("height")).toInt();
-        if (width > 0 && height > 0 && !heights.contains(height))
-            heights.append(height);
+        const int nom = nominalVideoHeight(width, height);
+        if (width > 0 && nom > 0 && !heights.contains(nom))
+            heights.append(nom);
     }
     std::sort(heights.begin(), heights.end());
     return heights;
@@ -1102,6 +1104,7 @@ void Innertube::rotateSession()
     m_prefetchHttp->abort();
     m_prefetchInFlight = false;
     m_prefetchVideoId.clear();
+    m_prefetchPlayerParams.clear();
     m_waitingPrefetch = false;
     abortHedge();
     // Signed URLs cached from the previous session: all potentially gated.
@@ -1116,7 +1119,8 @@ void Innertube::rotateSession()
 }
 
 void Innertube::fetchHls(const QString &videoId, int preferredClient,
-                         bool forceRefresh, bool allowConsumed)
+                         bool forceRefresh, bool allowConsumed,
+                         const QString &playerParams)
 {
     // Forced freshness: drop the cached entry (hlsUrl + adaptiveFormats with
     // their signed URLs) so the POST /player returns new URLs. Otherwise a
@@ -1129,7 +1133,8 @@ void Innertube::fetchHls(const QString &videoId, int preferredClient,
     }
     // If a different video was being resolved on the player lane, cancel it
     // immediately so the new click does not queue behind an obsolete video.
-    if (m_hlsInFlight && m_flightVideoId != videoId) {
+    if (m_hlsInFlight && (m_flightVideoId != videoId
+                          || m_flightPlayerParams != playerParams)) {
         abortHedge();
         m_waitingPrefetch = false;
         m_sidxInFlight = false;
@@ -1141,7 +1146,7 @@ void Innertube::fetchHls(const QString &videoId, int preferredClient,
     // Session cache: if there is already a signed, still-valid
     // hlsManifestUrl (unused prefetch, or quality switch with allowConsumed),
     // serve it instantly without repeating the player POST.
-    if (serveCachedHls(videoId, allowConsumed)) {
+    if (serveCachedHls(videoId, allowConsumed, playerParams)) {
         NT_DEBUG("E2E innertube hls caché hit id=%s allowConsumed=%d\n",
                  videoId.toUtf8().constData(), allowConsumed ? 1 : 0);
         return;
@@ -1150,13 +1155,15 @@ void Innertube::fetchHls(const QString &videoId, int preferredClient,
     // videoId (e.g. two consecutive resolution changes), do not launch
     // another HTTP request. The request in flight will emit hlsReady and Yt's
     // guards filter by gen/purpose and pick it up.
-    if (m_hlsInFlight && m_flightVideoId == videoId) {
+    if (m_hlsInFlight && m_flightVideoId == videoId
+        && m_flightPlayerParams == playerParams) {
         NT_DEBUG("E2E innertube hls single-flight id=%s\n",
                  videoId.toUtf8().constData());
         return;
     }
 
     m_flightVideoId = videoId;
+    m_flightPlayerParams = playerParams;
     m_hlsInFlight = true;
     mMasterInFlight = false;
     m_sidxInFlight = false;
@@ -1172,6 +1179,7 @@ void Innertube::fetchHls(const QString &videoId, int preferredClient,
     // Coalesce with an in-flight prefetch for the exact same videoId if its
     // /player response has not arrived yet.
     if (!forceRefresh && m_prefetchInFlight && m_prefetchVideoId == videoId
+        && m_prefetchPlayerParams == playerParams
         && !m_hlsCache.contains(videoId)) {
         m_waitingPrefetch = true;
         NT_DEBUG("E2E innertube fetchHls coalesce prefetch id=%s\n",
@@ -1182,6 +1190,7 @@ void Innertube::fetchHls(const QString &videoId, int preferredClient,
         m_prefetchHttp->abort();
         m_prefetchInFlight = false;
         m_prefetchVideoId.clear();
+        m_prefetchPlayerParams.clear();
     }
     m_waitingPrefetch = false;
 
@@ -1192,6 +1201,60 @@ void Innertube::fetchHls(const QString &videoId, int preferredClient,
         fetchVisitorData();
     } else
         requestPlayer();
+}
+
+static void addPlayerParamsToRequest(QJsonObject *body,
+                                    const QString &playerParams)
+{
+    if (body && !playerParams.isEmpty())
+        body->insert(QStringLiteral("params"), playerParams);
+}
+
+bool Innertube::playerParamsSelfTest()
+{
+    const auto makeBody = [](const QString &playerParams) {
+        QJsonObject body{{QStringLiteral("videoId"), QStringLiteral("K1hX54cdhA8")},
+                         {QStringLiteral("contentCheckOk"), true}};
+        addPlayerParamsToRequest(&body, playerParams);
+        return body;
+    };
+    const QJsonObject regular = makeBody(QString());
+    const QString shortParams = QStringLiteral("reel-player-params");
+    const QJsonObject shortBody = makeBody(shortParams);
+    HlsCacheEntry cacheEntry;
+    cacheEntry.hlsUrl = QStringLiteral("https://example.invalid/master.m3u8");
+    cacheEntry.playerParams = shortParams;
+    const bool shortCacheMatches = cacheEntry.playerParams == shortParams;
+    return !regular.contains(QStringLiteral("params"))
+        && shortBody.value(QStringLiteral("params")).toString()
+            == QLatin1String("reel-player-params")
+        && shortCacheMatches && cacheEntry.playerParams != QString();
+}
+
+bool Innertube::shortsChannelBrowseSelfTest()
+{
+    Innertube tube;
+    const QString channelId = QStringLiteral("UCshortsChannel");
+    const QString shortsTab = QStringLiteral("shorts");
+    ChannelTabState state;
+    state.channelId = channelId;
+    state.tab = shortsTab;
+    state.continuation = QStringLiteral("SHORTS_CONTINUATION");
+    const QString key = tabKey(channelId, shortsTab);
+    tube.m_tabStates.insert(key, state);
+    if (!tube.hasChannelTabContinuation(channelId, shortsTab)
+        || !tube.canContinueChannelTab(channelId, shortsTab)
+        || tube.hasChannelTabContinuation(channelId, QStringLiteral("videos")))
+        return false;
+    // Waiting for a fresh visitorData (a pending retry) must not be mistaken
+    // for "free to ask": a second request would race the retry.
+    tube.m_tabStates[key].pending = true;
+    if (tube.canContinueChannelTab(channelId, shortsTab))
+        return false;
+    tube.m_tabStates[key].pending = false;
+    tube.m_tabStates[key].continuation.clear();
+    return !tube.hasChannelTabContinuation(channelId, shortsTab)
+        && !tube.canContinueChannelTab(channelId, shortsTab);
 }
 
 // The adaptiveFormats for the downloader: the session cache first (it is
@@ -1234,7 +1297,7 @@ void Innertube::fetchAdaptiveFormats(const QString &videoId, bool forceRefresh)
 
     const PlayerClient &pc = kPlayerClients[0];
     const QJsonObject client = clientContext(pc, m_visitorData, m_hl);
-    const QJsonObject body{
+    QJsonObject body{
         {QStringLiteral("context"),
          QJsonObject{{QStringLiteral("client"), client}}},
         {QStringLiteral("videoId"), videoId},
@@ -1423,13 +1486,16 @@ void Innertube::evictOldCacheEntries()
 }
 
 void Innertube::prefetchPlayer(const QString &videoId, int maxHeight,
-                               bool preferAv1)
+                               bool preferAv1,
+                               const QString &playerParams)
 {
     if (videoId.size() != 11)
         return;
-    if (m_hlsInFlight && m_flightVideoId == videoId)
+    if (m_hlsInFlight && m_flightVideoId == videoId
+        && m_flightPlayerParams == playerParams)
         return;
-    if (m_prefetchInFlight && m_prefetchVideoId == videoId)
+    if (m_prefetchInFlight && m_prefetchVideoId == videoId
+        && m_prefetchPlayerParams == playerParams)
         return;
     if (!hasFreshVisitor())
         return;
@@ -1438,6 +1504,7 @@ void Innertube::prefetchPlayer(const QString &videoId, int maxHeight,
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
     const auto existing = m_hlsCache.constFind(videoId);
     if (existing != m_hlsCache.constEnd() && !existing->hlsUrl.isEmpty()
+        && existing->playerParams == playerParams
         && !existing->consumed && existing->fetchedAtMs > 0
         && (nowMs - existing->fetchedAtMs) <= kPrefetchMaxAgeMs
         && !(existing->expiresAt > 0 && nowSec >= existing->expiresAt)) {
@@ -1451,27 +1518,28 @@ void Innertube::prefetchPlayer(const QString &videoId, int maxHeight,
 
     m_prefetchInFlight = true;
     m_prefetchVideoId = videoId;
+    m_prefetchPlayerParams = playerParams;
     m_prefetchMaxHeight = maxHeight;
     m_prefetchPreferAv1 = preferAv1;
     NT_DEBUG("E2E innertube prefetch start id=%s maxH=%d av1=%d\n",
              videoId.toUtf8().constData(), maxHeight, preferAv1 ? 1 : 0);
 
-    m_prefetchHttp->setResult([this, videoId, maxHeight, preferAv1](
+    m_prefetchHttp->setResult([this, videoId, maxHeight, preferAv1, playerParams](
                                   int status, const QByteArray &body) {
-        handlePrefetchPlayer(videoId, maxHeight, preferAv1, status == 200,
-                             body);
+        handlePrefetchPlayer(videoId, maxHeight, preferAv1, playerParams,
+                             status == 200, body);
     });
-    m_prefetchHttp->setError([this, videoId, maxHeight, preferAv1](
+    m_prefetchHttp->setError([this, videoId, maxHeight, preferAv1, playerParams](
                                  const QString &) {
-        handlePrefetchPlayer(videoId, maxHeight, preferAv1, false,
-                             QByteArray());
+        handlePrefetchPlayer(videoId, maxHeight, preferAv1, playerParams,
+                             false, QByteArray());
     });
     m_prefetchHttp->setTimeoutMs(kPlayerTimeoutMs);
     m_prefetchHttp->setVisitorId(m_visitorData);
 
     const PlayerClient &pc = kPlayerClients[0];
     const QJsonObject client = clientContext(pc, m_visitorData, m_hl);
-    const QJsonObject body{
+    QJsonObject body{
         {QStringLiteral("context"),
          QJsonObject{{QStringLiteral("client"), client}}},
         {QStringLiteral("playbackContext"),
@@ -1485,22 +1553,27 @@ void Innertube::prefetchPlayer(const QString &videoId, int maxHeight,
         {QStringLiteral("contentCheckOk"), true},
         {QStringLiteral("racyCheckOk"), true},
     };
+    addPlayerParamsToRequest(&body, playerParams);
     const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
     m_prefetchHttp->post(kPlayerEndpoint, json, pc.ua, pc.clientId, pc.version,
                          nullptr, nullptr, nullptr);
 }
 
 void Innertube::handlePrefetchPlayer(const QString &videoId, int maxHeight,
-                                     bool preferAv1, bool ok,
+                                     bool preferAv1,
+                                     const QString &playerParams, bool ok,
                                      const QByteArray &body)
 {
-    if (m_prefetchVideoId != videoId)
+    if (m_prefetchVideoId != videoId
+        || m_prefetchPlayerParams != playerParams)
         return;
 
-    auto fallbackWaiting = [this, videoId]() {
+    auto fallbackWaiting = [this, videoId, playerParams]() {
         m_prefetchInFlight = false;
         m_prefetchVideoId.clear();
-        if (m_waitingPrefetch && m_flightVideoId == videoId) {
+        m_prefetchPlayerParams.clear();
+        if (m_waitingPrefetch && m_flightVideoId == videoId
+            && m_flightPlayerParams == playerParams) {
             m_waitingPrefetch = false;
             if (!hasFreshVisitor()) {
                 m_playerPending = true;
@@ -1595,6 +1668,7 @@ void Innertube::handlePrefetchPlayer(const QString &videoId, int maxHeight,
     entry.consumed = false;
     entry.sabrUrl = sabrUrl;
     entry.ustreamerConfig = ustreamerCfg;
+    entry.playerParams = playerParams;
     m_hlsCache.insert(videoId, entry);
     evictOldCacheEntries();
     NT_DEBUG("E2E innertube prefetch player ok id=%s alturas=%d\n",
@@ -1604,8 +1678,10 @@ void Innertube::handlePrefetchPlayer(const QString &videoId, int maxHeight,
         m_waitingPrefetch = false;
         m_prefetchInFlight = false;
         m_prefetchVideoId.clear();
+        m_prefetchPlayerParams.clear();
         m_hlsInFlight = false;
-        if (!serveCachedHls(videoId, /*allowConsumed=*/false)) {
+        if (!serveCachedHls(videoId, /*allowConsumed=*/false,
+                            playerParams)) {
             m_hlsInFlight = true;
             requestPlayer();
         }
@@ -1618,6 +1694,7 @@ void Innertube::handlePrefetchPlayer(const QString &videoId, int maxHeight,
         && qEnvironmentVariable("NEVERTUBE_SABR") != QLatin1String("0")) {
         m_prefetchInFlight = false;
         m_prefetchVideoId.clear();
+        m_prefetchPlayerParams.clear();
         return;
     }
 
@@ -1632,7 +1709,8 @@ void Innertube::handlePrefetchPlayer(const QString &videoId, int maxHeight,
                 continue;
             if (f.value(QStringLiteral("url")).toString().isEmpty())
                 continue;
-            const int h = f.value(QStringLiteral("height")).toInt();
+            const int w = f.value(QStringLiteral("width")).toInt();
+            const int h = nominalVideoHeight(w, f.value(QStringLiteral("height")).toInt());
             if (h <= 0 || h > maxHeight)
                 continue;
             if (f.value(QStringLiteral("initRange")).toObject().isEmpty())
@@ -1659,6 +1737,7 @@ void Innertube::handlePrefetchPlayer(const QString &videoId, int maxHeight,
                     if (m_prefetchVideoId == videoId) {
                         m_prefetchInFlight = false;
                         m_prefetchVideoId.clear();
+                        m_prefetchPlayerParams.clear();
                     }
                     if ((st == 200 || st == 206) && !box.isEmpty()) {
                         qint64 firstOff = 0;
@@ -1678,6 +1757,7 @@ void Innertube::handlePrefetchPlayer(const QString &videoId, int maxHeight,
                     if (m_prefetchVideoId == videoId) {
                         m_prefetchInFlight = false;
                         m_prefetchVideoId.clear();
+                        m_prefetchPlayerParams.clear();
                     }
                 });
                 m_prefetchHttp->getRange(QUrl(av1Url), is, ie, kChromeUA);
@@ -1690,6 +1770,7 @@ void Innertube::handlePrefetchPlayer(const QString &videoId, int maxHeight,
     if (!masterUrl.isValid() || masterUrl.scheme() != QLatin1String("https")) {
         m_prefetchInFlight = false;
         m_prefetchVideoId.clear();
+        m_prefetchPlayerParams.clear();
         return;
     }
     m_prefetchHttp->setTimeoutMs(kMasterTimeoutMs);
@@ -1697,6 +1778,7 @@ void Innertube::handlePrefetchPlayer(const QString &videoId, int maxHeight,
         if (m_prefetchVideoId == videoId) {
             m_prefetchInFlight = false;
             m_prefetchVideoId.clear();
+            m_prefetchPlayerParams.clear();
         }
         if (st == 200 && !mBody.isEmpty()) {
             auto it = m_hlsCache.find(videoId);
@@ -1711,6 +1793,7 @@ void Innertube::handlePrefetchPlayer(const QString &videoId, int maxHeight,
         if (m_prefetchVideoId == videoId) {
             m_prefetchInFlight = false;
             m_prefetchVideoId.clear();
+            m_prefetchPlayerParams.clear();
         }
     });
     m_prefetchHttp->getUrl(masterUrl, kVisionOSUA);
@@ -1966,7 +2049,7 @@ void Innertube::requestCurrentDetail()
     const PlayerClient &pc = kPlayerClients[0]; // VISIONOS
     const QJsonObject client = clientContext(pc, m_visitorData, m_hl);
     QJsonObject context{{QStringLiteral("client"), client}};
-    const QJsonObject body{
+    QJsonObject body{
         {QStringLiteral("context"), context},
         {QStringLiteral("videoId"), videoId},
         {QStringLiteral("racyCheckOk"), true},
@@ -2114,7 +2197,7 @@ void Innertube::requestNext()
                                     QString::fromLatin1(pc.embedUrl)}});
     }
 
-    const QJsonObject body{
+    QJsonObject body{
         {QStringLiteral("context"), context},
         {QStringLiteral("videoId"), videoId},
         {QStringLiteral("racyCheckOk"), true},
@@ -2429,7 +2512,7 @@ void Innertube::requestRadioWeb(const QString &videoId)
     m_browseHttp->setVisitorId(m_visitorData);
 
     const QJsonObject client = webClientContext(m_visitorData, m_hl);
-    const QJsonObject body{
+    QJsonObject body{
         {QStringLiteral("context"),
          QJsonObject{{QStringLiteral("client"), client}}},
         {QStringLiteral("videoId"), videoId},
@@ -2456,7 +2539,7 @@ void Innertube::requestRadioWebMore(const QString &videoId,
     m_browseHttp->setVisitorId(m_visitorData);
 
     const QJsonObject client = webClientContext(m_visitorData, m_hl);
-    const QJsonObject body{
+    QJsonObject body{
         {QStringLiteral("context"),
          QJsonObject{{QStringLiteral("client"), client}}},
         {QStringLiteral("continuation"), continuation},
@@ -2696,7 +2779,7 @@ void Innertube::requestChannel()
 
     const PlayerClient &pc = kPlayerClients[0];
     const QJsonObject client = clientContext(pc, m_visitorData, m_hl);
-    const QJsonObject body{
+    QJsonObject body{
         {QStringLiteral("context"), QJsonObject{{QStringLiteral("client"), client}}},
         {QStringLiteral("browseId"), channelId},
         {QStringLiteral("params"), QString::fromLatin1(kChannelVideosParams)},
@@ -2943,7 +3026,7 @@ void Innertube::requestChannelInfo()
 
     const PlayerClient &pc = kPlayerClients[0]; // VISIONOS
     const QJsonObject client = clientContext(pc, m_visitorData, m_hl);
-    const QJsonObject body{
+    QJsonObject body{
         {QStringLiteral("context"), QJsonObject{{QStringLiteral("client"), client}}},
         {QStringLiteral("browseId"), channelId},
         {QStringLiteral("params"), QString::fromLatin1(kChannelAboutParams)},
@@ -2982,6 +3065,20 @@ void Innertube::handleChannelInfo(const QString &channelId, bool ok,
 QString Innertube::tabKey(const QString &channelId, const QString &tab)
 {
     return channelId + QLatin1Char('\n') + tab;
+}
+
+bool Innertube::hasChannelTabContinuation(const QString &channelId,
+                                         const QString &tab) const
+{
+    return !m_tabStates.value(tabKey(channelId, tab)).continuation.isEmpty();
+}
+
+bool Innertube::canContinueChannelTab(const QString &channelId,
+                                      const QString &tab) const
+{
+    const ChannelTabState state = m_tabStates.value(tabKey(channelId, tab));
+    return !state.continuation.isEmpty() && !state.inFlight
+        && !state.moreInFlight && !state.pending;
 }
 
 void Innertube::fetchChannelTab(const QString &channelId, const QString &tab,
@@ -3087,11 +3184,24 @@ void Innertube::handleChannelTab(const QString &channelId, const QString &tab,
         QJsonObject jsonRoot;
         const bool jsonOk = parseJsonObject(body, &jsonRoot);
         if (jsonOk) {
-            // All three tabs go through the WEB client (modern lockups); the
-            // classic parser remains as a fallback in case the layout changes.
-            videos = collectWebLockups(jsonRoot, st.limit);
-            if (videos.isEmpty())
-                videos = collectVideoRenderers(jsonRoot, st.limit);
+            // All tabs go through the WEB client: Shorts use shortsLockupViewModel
+            // (skipped by collectWebLockups so they stay out of Home/Search/Next),
+            // while Videos/Live/Playlists use lockupViewModel.
+            if (tab == QLatin1String("shorts")) {
+                videos = collectWebShorts(jsonRoot, st.limit);
+                if (videos.isEmpty())
+                    videos = collectVideoRenderers(jsonRoot, st.limit);
+                for (VideoInfo &v : videos)
+                    v.isShort = true;
+            } else {
+                videos = collectWebLockups(jsonRoot, st.limit);
+                if (videos.isEmpty())
+                    videos = collectVideoRenderers(jsonRoot, st.limit);
+            }
+            for (VideoInfo &v : videos) {
+                if (v.channelId.isEmpty())
+                    v.channelId = channelId;
+            }
             continuation = firstContinuationToken(jsonRoot);
         } else {
             NT_DEBUG("E2E innertube channelTab json fail size=%d\n", body.size());
@@ -3148,7 +3258,7 @@ void Innertube::requestVideoDetail()
 
     const PlayerClient &pc = kPlayerClients[0]; // VISIONOS
     const QJsonObject client = clientContext(pc, m_visitorData, m_hl);
-    const QJsonObject body{
+    QJsonObject body{
         {QStringLiteral("context"), QJsonObject{{QStringLiteral("client"), client}}},
         {QStringLiteral("videoId"), videoId},
         {QStringLiteral("racyCheckOk"), true},
@@ -3498,6 +3608,21 @@ QString relativeToIso(const QString &text)
         .toString(Qt::ISODate);
 }
 
+bool hasStandaloneSuffix(const QString &low, QChar ch)
+{
+    for (int i = 0; i < low.size(); ++i) {
+        if (low.at(i) != ch)
+            continue;
+        const bool leftOk = (i == 0) || low.at(i - 1).isSpace()
+                            || low.at(i - 1).isDigit();
+        const bool rightOk = (i + 1 == low.size())
+                             || !low.at(i + 1).isLetter();
+        if (leftOk && rightOk)
+            return true;
+    }
+    return false;
+}
+
 // Numeric count from a localized text ("16,9 M de suscriptores",
 // "47 M de visualizaciones", "1.234 suscriptores"). In "es" the comma is the
 // decimal separator and the dot the thousands separator; the M/K/B suffix
@@ -3512,11 +3637,13 @@ long long countFromText(const QString &raw)
     if (low.contains(QStringLiteral("mil millones"))
         || low.contains(QStringLiteral("billion")))
         mult = 1e9;
-    else if (low.contains(QStringLiteral("millon")) || low.contains(QLatin1Char('m')))
+    else if (low.contains(QStringLiteral("millon"))
+             || hasStandaloneSuffix(low, QLatin1Char('m')))
         mult = 1e6;
-    else if (low.contains(QStringLiteral("mil")) || low.contains(QLatin1Char('k')))
+    else if (low.contains(QStringLiteral("mil"))
+             || hasStandaloneSuffix(low, QLatin1Char('k')))
         mult = 1e3;
-    else if (low.contains(QLatin1Char('b')))
+    else if (hasStandaloneSuffix(low, QLatin1Char('b')))
         mult = 1e9;
     QString num;
     for (const QChar c : t) {
@@ -4060,10 +4187,93 @@ VideoInfo videoFromWebLockup(const QJsonObject &lv)
     return v;
 }
 
+VideoInfo videoFromWebShorts(const QJsonObject &sl)
+{
+    VideoInfo v;
+    const QJsonObject reelEp = sl.value(QStringLiteral("onTap")).toObject()
+        .value(QStringLiteral("innertubeCommand")).toObject()
+        .value(QStringLiteral("reelWatchEndpoint")).toObject();
+    v.id = reelEp.value(QStringLiteral("videoId")).toString();
+    v.playerParams = reelEp.value(QStringLiteral("playerParams")).toString();
+    if (v.id.isEmpty()) {
+        v.id = sl.value(QStringLiteral("entityId")).toString();
+        const QString prefix = QStringLiteral("shorts-shelf-item-");
+        if (v.id.startsWith(prefix))
+            v.id.remove(0, prefix.size());
+    }
+    if (v.id.size() != 11)
+        return VideoInfo{};
+
+    const QJsonObject ov = sl.value(QStringLiteral("overlayMetadata")).toObject();
+    v.title = ov.value(QStringLiteral("primaryText")).toObject()
+                  .value(QStringLiteral("content")).toString();
+    if (v.title.isEmpty())
+        v.title = sl.value(QStringLiteral("accessibilityText")).toString();
+    const long long views = countFromText(
+        ov.value(QStringLiteral("secondaryText")).toObject()
+            .value(QStringLiteral("content")).toString());
+    v.viewCount = static_cast<int>(
+        qBound<long long>(0, views, std::numeric_limits<int>::max()));
+
+    // Prefer reelWatchEndpoint.thumbnail.thumbnails (lightweight JPEG frame0.jpg)
+    // over thumbnailViewModel.thumbnailViewModel.image.sources (sardefault.jpg,
+    // which serves WebP with sqp= or ~630 KB JPEG without sqp=).
+    const QJsonArray epThumbs = reelEp.value(QStringLiteral("thumbnail")).toObject()
+                                    .value(QStringLiteral("thumbnails")).toArray();
+    QJsonArray vmSources = sl.value(QStringLiteral("thumbnailViewModel")).toObject()
+                               .value(QStringLiteral("thumbnailViewModel")).toObject()
+                               .value(QStringLiteral("image")).toObject()
+                               .value(QStringLiteral("sources")).toArray();
+    if (vmSources.isEmpty()) {
+        vmSources = sl.value(QStringLiteral("thumbnailViewModel")).toObject()
+                        .value(QStringLiteral("image")).toObject()
+                        .value(QStringLiteral("sources")).toArray();
+    }
+    const QJsonArray &chosen = !epThumbs.isEmpty() ? epThumbs : vmSources;
+    if (!chosen.isEmpty()) {
+        v.thumbnailUrl = chosen.last().toObject()
+                             .value(QStringLiteral("url")).toString();
+        setThumbSize(v, chosen);
+    }
+    if (v.thumbnailUrl.isEmpty())
+        v.thumbnailUrl = fallbackThumbnailUrl(v.id);
+    v.isShort = true;
+    return v;
+}
+
+VideoInfo videoFromReelItem(const QJsonObject &ri)
+{
+    VideoInfo v;
+    v.id = ri.value(QStringLiteral("videoId")).toString();
+    if (v.id.size() != 11)
+        return VideoInfo{};
+    v.playerParams = ri.value(QStringLiteral("navigationEndpoint")).toObject()
+                         .value(QStringLiteral("reelWatchEndpoint")).toObject()
+                         .value(QStringLiteral("playerParams")).toString();
+    v.title = homeTextOf(ri.value(QStringLiteral("headline")));
+    const long long views = countFromText(
+        homeTextOf(ri.value(QStringLiteral("viewCountText"))));
+    v.viewCount = static_cast<int>(
+        qBound<long long>(0, views, std::numeric_limits<int>::max()));
+    const QJsonArray thumbs = ri.value(QStringLiteral("thumbnail")).toObject()
+                                  .value(QStringLiteral("thumbnails")).toArray();
+    if (!thumbs.isEmpty()) {
+        v.thumbnailUrl = thumbs.last().toObject()
+                             .value(QStringLiteral("url")).toString();
+        setThumbSize(v, thumbs);
+    }
+    if (v.thumbnailUrl.isEmpty())
+        v.thumbnailUrl = fallbackThumbnailUrl(v.id);
+    v.isShort = true;
+    return v;
+}
+
 } // namespace
 
 // First continuation token of the tree, whatever the layout
 // (continuationCommand / nextContinuationData / reloadContinuationData).
+// Skips header/sort-chip/engagement-panel subtrees so a channel tab without a
+// next page does not pick up a sort chip or about-panel token.
 QString Innertube::firstContinuationToken(const QJsonObject &root)
 {
     QString token;
@@ -4089,8 +4299,14 @@ QString Innertube::firstContinuationToken(const QJsonObject &root)
                         .value(QStringLiteral("continuation")).toString();
         if (!token.isEmpty())
             return;
-        for (auto it = o.begin(); it != o.end(); ++it)
+        for (auto it = o.begin(); it != o.end(); ++it) {
+            const QString &k = it.key();
+            if (k == QLatin1String("header")
+                || k == QLatin1String("chipBarViewModel")
+                || k == QLatin1String("showEngagementPanelEndpoint"))
+                continue;
             walk(it.value());
+        }
     };
     walk(QJsonValue(root));
     return token;
@@ -4106,11 +4322,11 @@ QVector<VideoInfo> Innertube::parseSearchBrowse(const QJsonObject &root,
     QVector<VideoInfo> out = collectWebLockups(root, maxCount);
     if (!out.isEmpty())
         return out;
-    return collectVideoRenderers(root, maxCount);
+    return reels::withoutShorts(collectVideoRenderers(root, maxCount));
 }
 
 // Walks the tree collecting the WEB client's modern lockups without
-// duplicating ids (channel Shorts/Live tabs).
+// duplicating ids (channel Videos/Live/Playlists tabs, search, /next).
 QVector<VideoInfo> Innertube::collectWebLockups(const QJsonObject &root,
                                                 int maxCount) const
 {
@@ -4152,6 +4368,49 @@ QVector<VideoInfo> Innertube::collectWebLockups(const QJsonObject &root,
         }
         for (auto it = o.begin(); it != o.end(); ++it)
             collect(it.value());
+    };
+    collect(QJsonValue(root));
+    return out;
+}
+
+QVector<VideoInfo> Innertube::collectWebShorts(const QJsonObject &root,
+                                               int maxCount) const
+{
+    QVector<VideoInfo> out;
+    std::function<void(const QJsonValue &)> collect = [&](const QJsonValue &val) {
+        if (out.size() >= maxCount)
+            return;
+        if (val.isArray()) {
+            for (const QJsonValue &e : val.toArray())
+                collect(e);
+            return;
+        }
+        if (!val.isObject())
+            return;
+        const QJsonObject o = val.toObject();
+        VideoInfo v;
+        if (o.contains(QStringLiteral("shortsLockupViewModel"))) {
+            v = videoFromWebShorts(
+                o.value(QStringLiteral("shortsLockupViewModel")).toObject());
+        } else if (o.contains(QStringLiteral("reelItemRenderer"))) {
+            v = videoFromReelItem(
+                o.value(QStringLiteral("reelItemRenderer")).toObject());
+        }
+        if (!v.id.isEmpty()) {
+            bool seen = false;
+            for (const VideoInfo &d : std::as_const(out))
+                if (d.id == v.id) { seen = true; break; }
+            if (!seen)
+                out.append(v);
+            return;
+        }
+        for (auto it = o.begin(); it != o.end(); ++it) {
+            const QString &k = it.key();
+            if (k == QLatin1String("header")
+                || k == QLatin1String("showEngagementPanelEndpoint"))
+                continue;
+            collect(it.value());
+        }
     };
     collect(QJsonValue(root));
     return out;
@@ -4759,7 +5018,7 @@ void Innertube::abortHedge()
 void Innertube::launchHedgePlayer()
 {
     if (!m_hlsInFlight || m_clientIndex != 0 || m_flightVideoId != m_videoId
-        || kPlayerClientCount < 2)
+        || kPlayerClientCount < 2 || !m_flightPlayerParams.isEmpty())
         return;
     const QString hedgeId = m_videoId;
     const PlayerClient &pc = kPlayerClients[1]; // IOS
@@ -4796,7 +5055,7 @@ void Innertube::launchHedgePlayer()
     m_hedgeHttp->setVisitorId(m_visitorData);
 
     const QJsonObject client = clientContext(pc, m_visitorData, m_hl);
-    const QJsonObject body{
+    QJsonObject body{
         {QStringLiteral("context"),
          QJsonObject{{QStringLiteral("client"), client}}},
         {QStringLiteral("playbackContext"),
@@ -4810,6 +5069,7 @@ void Innertube::launchHedgePlayer()
         {QStringLiteral("contentCheckOk"), true},
         {QStringLiteral("racyCheckOk"), true},
     };
+    addPlayerParamsToRequest(&body, m_flightPlayerParams);
     const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
     m_hedgeHttp->post(kPlayerEndpoint, json, pc.ua, pc.clientId, pc.version,
                       pc.embed ? pc.embedUrl : nullptr);
@@ -4830,6 +5090,7 @@ void Innertube::requestPlayer()
     m_http->setVisitorId(m_visitorData);
 
     const PlayerClient &pc = kPlayerClients[m_clientIndex];
+    const QString playerParams = m_flightPlayerParams;
     const QJsonObject client = clientContext(pc, m_visitorData, m_hl);
     QJsonObject context{{QStringLiteral("client"), client}};
     if (pc.embed) {
@@ -4838,7 +5099,7 @@ void Innertube::requestPlayer()
                                     QString::fromLatin1(pc.embedUrl)}});
     }
 
-    const QJsonObject body{
+    QJsonObject body{
         {QStringLiteral("context"), context},
         {QStringLiteral("playbackContext"),
          QJsonObject{{QStringLiteral("contentPlaybackContext"),
@@ -4849,13 +5110,15 @@ void Innertube::requestPlayer()
         {QStringLiteral("contentCheckOk"), true},
         {QStringLiteral("racyCheckOk"), true},
     };
+    addPlayerParamsToRequest(&body, playerParams);
     const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
 
     // X-Goog-Visitor-Id is added to the request dynamically; we insert it
     // directly into the headers by state.
     m_http->post(kPlayerEndpoint, json, pc.ua, pc.clientId, pc.version,
                  pc.embed ? pc.embedUrl : nullptr);
-    if (m_clientIndex == 0 && kPlayerClientCount > 1 && m_hedgeTimer)
+    if (playerParams.isEmpty() && m_clientIndex == 0
+        && kPlayerClientCount > 1 && m_hedgeTimer)
         m_hedgeTimer->start();
 }
 
@@ -5030,11 +5293,13 @@ void Innertube::handlePlayer(bool ok, const QString &error, const QByteArray &bo
     entry.consumed = true;
     entry.sabrUrl = sabrUrl;
     entry.ustreamerConfig = ustreamerCfg;
+    entry.playerParams = m_flightPlayerParams;
     m_hlsCache.insert(m_videoId, entry);
     evictOldCacheEntries();
     saveHlsCacheToDisk();
     m_hlsInFlight = false;
     mMasterInFlight = false;
+    m_flightPlayerParams.clear();
     // adaptiveFormats (with a url per format) first: Yt builds the edge master
     // (1 video + 1 audio) without touching YouTube's master. If the edge is not
     // possible, the classic hlsReady → fetchMaster flow covers it.
@@ -5085,12 +5350,14 @@ void Innertube::fail(const QString &reason)
     mMasterInFlight = false;
     m_waitingPrefetch = false;
     m_sidxInFlight = false;
+    m_flightPlayerParams.clear();
     NT_DEBUG("E2E innertube failed id=%s reason=%s\n", id.toUtf8().constData(),
              reason.toUtf8().constData());
     emit failed(id, reason);
 }
 
-bool Innertube::serveCachedHls(const QString &videoId, bool allowConsumed)
+bool Innertube::serveCachedHls(const QString &videoId, bool allowConsumed,
+                               const QString &playerParams)
 {
     if (m_hlsInFlight && m_flightVideoId == videoId)
         return false; // the in-flight request will resolve itself
@@ -5099,6 +5366,8 @@ bool Innertube::serveCachedHls(const QString &videoId, bool allowConsumed)
                       // signals that would trigger a real GET and abort it
     auto it = m_hlsCache.find(videoId);
     if (it == m_hlsCache.end())
+        return false;
+    if (it->playerParams != playerParams)
         return false;
     const qint64 nowSec = QDateTime::currentSecsSinceEpoch();
     if (it->hlsUrl.isEmpty() || (it->expiresAt > 0 && nowSec >= it->expiresAt)) {
@@ -5259,6 +5528,7 @@ void Innertube::saveHlsCacheToDisk() const
         o.insert(QStringLiteral("adaptiveFormats"), e.adaptiveFormats);
         o.insert(QStringLiteral("durationSeconds"), e.durationSeconds);
         o.insert(QStringLiteral("isLive"), e.isLive);
+        o.insert(QStringLiteral("playerParams"), e.playerParams);
         arr.append(o);
     }
     const QByteArray json = QJsonDocument(arr).toJson(QJsonDocument::Compact);
@@ -5308,6 +5578,7 @@ void Innertube::loadHlsCacheFromDisk()
         e.durationSeconds =
             o.value(QStringLiteral("durationSeconds")).toInt();
         e.isLive = o.value(QStringLiteral("isLive")).toBool();
+        e.playerParams = o.value(QStringLiteral("playerParams")).toString();
         e.consumed = true;
         e.fetchedAtMs = 0;
         m_hlsCache.insert(videoId, e);

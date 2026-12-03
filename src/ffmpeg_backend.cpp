@@ -38,6 +38,8 @@
 #include <cmath>
 #include <memory>
 
+#include "models.h"
+
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -574,7 +576,8 @@ static int maxVideoHeight(const AVFormatContext *fmt)
         if ((st->disposition & AV_DISPOSITION_ATTACHED_PIC) &&
             st->codecpar->codec_id == AV_CODEC_ID_MJPEG)
             continue;
-        best = std::max(best, st->codecpar->height);
+        best = std::max(best, nominalVideoHeight(st->codecpar->width,
+                                                 st->codecpar->height));
     }
     return best;
 }

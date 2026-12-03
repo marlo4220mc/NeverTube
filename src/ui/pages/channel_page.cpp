@@ -36,9 +36,10 @@ const int kAvatar = 80;
 // used depended on the font line spacing, so it changed from machine to
 // machine.
 const int kDescLines = 3;
-// Videos per page. It also decides whether there is more to load: if the
-// response comes back full, there is a next page.
-const int kTabPage = 25;
+// Videos per page requested from Innertube (large enough to hold a full
+// YouTube page of 30 videos or 48 Shorts without dropping items before the
+// continuation token).
+const int kTabPage = 50;
 
 // Empty-state text for a tab without videos. Each tab has its own word, so
 // you can tell which one was opened.
@@ -295,6 +296,8 @@ ChannelPage::ChannelPage(Yt *yt, ThumbnailCache *thumbs,
 
 void ChannelPage::openChannel(const QString &channelId)
 {
+    for (QVector<VideoInfo> &videos : m_videos)
+        videos.clear();
     m_channelId = channelId;
     m_channelName.clear();
     m_subscriberCount = 0;
@@ -504,7 +507,7 @@ void ChannelPage::retranslate()
 }
 
 void ChannelPage::onTabVideos(const QString &channelId, const QString &tab,
-                              const QVector<VideoInfo> &videos)
+                              const QVector<VideoInfo> &videos, bool hasMore)
 {
     if (channelId != m_channelId)
         return;
@@ -531,7 +534,7 @@ void ChannelPage::onTabVideos(const QString &channelId, const QString &tab,
     const bool empty = m_videos.at(index).isEmpty();
     m_lists.at(index)->setVisible(!empty);
     m_emptyLabels.at(index)->setVisible(empty);
-    m_moreButtons.at(index)->setVisible(!empty && videos.size() >= kTabPage);
+    m_moreButtons.at(index)->setVisible(!empty && hasMore);
     updateTabCount();
 }
 

@@ -51,7 +51,7 @@ signals:
 private slots:
     void onChannelInfo(const ChannelInfo &channel);
     void onTabVideos(const QString &channelId, const QString &tab,
-                     const QVector<VideoInfo> &videos);
+                     const QVector<VideoInfo> &videos, bool hasMore);
     void onAvatarReady(const QString &key);
 
 private:

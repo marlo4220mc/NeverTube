@@ -226,6 +226,30 @@ bool sabrProtoSelfTest()
               && sawCtx,
           "VideoPlaybackAbrRequest encodes all required SABR fields");
 
+    // Readahead must stop once all segments are cached (even if endTimeMs
+    // exceeds consumedRanges by a few ms, as seen on 61s Shorts) or after 2
+    // empty readahead responses.
+    sess.m_readyEmitted = true;
+    sess.m_video.totalSegments = 2;
+    sess.m_video.endTimeMs = 61033;
+    sess.m_video.segments.insert(1, QByteArrayLiteral("v1"));
+    sess.m_video.segments.insert(2, QByteArrayLiteral("v2"));
+    sess.m_video.consumedRanges.append(ConsumedRange{1, 2, 0, 61030});
+    sess.m_audio.totalSegments = 2;
+    sess.m_audio.endTimeMs = 61033;
+    sess.m_audio.segments.insert(1, QByteArrayLiteral("a1"));
+    sess.m_audio.segments.insert(2, QByteArrayLiteral("a2"));
+    sess.m_audio.consumedRanges.append(ConsumedRange{1, 2, 0, 61030});
+    sess.pump();
+    check(sess.m_requestNumber == 0 && !sess.m_inFlight,
+          "pump() does not loop when all segments are cached despite 3ms tail");
+
+    sess.m_video.segments.remove(2);
+    sess.m_emptyReadaheadStreak = 2;
+    sess.pump();
+    check(sess.m_requestNumber == 0 && !sess.m_inFlight,
+          "pump() stops readahead after 2 empty responses");
+
     std::fprintf(stderr, "SABR-PROTO SELFTEST %s\n", ok ? "OK" : "FAIL");
     return ok;
 }

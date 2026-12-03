@@ -1,5 +1,7 @@
 #include "video_variant.h"
 
+#include "models.h"
+
 #include <QJsonArray>
 #include <QJsonObject>
 
@@ -185,7 +187,9 @@ QVector<VideoVariant> videoVariantsOf(const QJsonArray &adaptiveFormats,
         const QString mime = f.value(QStringLiteral("mimeType")).toString();
         if (!mime.startsWith(QLatin1String("video/")))
             continue;
-        const int height = f.value(QStringLiteral("height")).toInt();
+        const int width = f.value(QStringLiteral("width")).toInt();
+        const int height = nominalVideoHeight(
+            width, f.value(QStringLiteral("height")).toInt());
         if (height <= 0)
             continue;
         // Without the init segment it is not a playable fMP4: the downloader

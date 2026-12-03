@@ -975,6 +975,11 @@ jobs:
           # over and exits, and the first one keeps answering.
           $rc = Invoke-Selftest '--selftest-single-instance'
           if ($rc -ne 0) { exit $rc }
+          # Shorts session (offline): "Siguiente" is asked for only by a
+          # session that is loading and has no next Short queued, never by
+          # normal playback or when the queue already has one.
+          $rc = Invoke-Selftest '--selftest-shorts-session'
+          if ($rc -ne 0) { exit $rc }
           # Search suggestions dropdown (offline, no network): the
           # two groups, the history filtering, the discarding of late
           # responses and the panel height cap.
@@ -1398,7 +1403,7 @@ jobs:
                            '--selftest-download-settings',
                            '--selftest-download-transport',
                            '--selftest-download-resume',
-                           '--selftest-single-instance',
+                            '--selftest-single-instance', '--selftest-shorts-session',
                            '--selftest-video-url',
                            '--selftest-search-url',
                            '--selftest-update',
@@ -1789,7 +1794,7 @@ jobs:
                            '--selftest-download-settings',
                            '--selftest-download-transport',
                            '--selftest-download-resume',
-                           '--selftest-single-instance',
+                            '--selftest-single-instance', '--selftest-shorts-session',
                            '--selftest-video-url',
                            '--selftest-search-url',
                            '--selftest-update',

@@ -79,11 +79,13 @@ public slots:
     // allowConsumed=true reuses an already-played entry (for quality switches
     // on the active video); false only hits fresh unused prefetches.
     void fetchHls(const QString &videoId, int preferredClient = -1,
-                  bool forceRefresh = false, bool allowConsumed = false);
+                  bool forceRefresh = false, bool allowConsumed = false,
+                  const QString &playerParams = QString());
     // Background prefetch on an isolated transport lane: populates m_hlsCache
     // (consumed=false) without touching m_videoId/m_flightVideoId or emitting
     // player signals.
-    void prefetchPlayer(const QString &videoId, int maxHeight, bool preferAv1);
+    void prefetchPlayer(const QString &videoId, int maxHeight, bool preferAv1,
+                        const QString &playerParams = QString());
     // Async sidx range fetch for AV1 synthetic HLS (replaces blocking loop).
     void fetchAv1Sidx(const QString &videoId, int itag, const QString &url,
                       qint64 start, qint64 end);
@@ -178,6 +180,10 @@ public slots:
 
     // True if the last Home response brought a continuation token.
     bool hasHomeContinuation() const { return !m_homeContinuation.isEmpty(); }
+    bool hasChannelTabContinuation(const QString &channelId,
+                                   const QString &tab) const;
+    bool canContinueChannelTab(const QString &channelId,
+                               const QString &tab) const;
 
     // Innertube client that produced the most recent hlsReady, or -1 if none
     // has won yet (for example after regenerating visitorData). Yt uses it to
@@ -206,6 +212,8 @@ public slots:
     // Public so the application reset can delete it with the
     // same path the persistence uses.
     static QString hlsCacheFilePath();
+    static bool playerParamsSelfTest();
+    static bool shortsChannelBrowseSelfTest();
 
 signals:
     // videoHeights: video heights (unique, ascending) present in the
@@ -357,11 +365,13 @@ private:
     // first continuation token. Limited to maxCount.
     QVector<VideoInfo> parseSearchBrowse(const QJsonObject &root, int maxCount,
                                          QString *continuation) const;
-    // Modern renderers of the WEB client: shortsLockupViewModel and
-    // lockupViewModel (channel shorts/live tabs). Walks the tree without
-    // duplicating ids; maxCount limits the page.
+    // Modern renderers of the WEB client: lockupViewModel (channel videos/live/
+    // playlists tabs, search, /next). Shorts are skipped here.
     QVector<VideoInfo> collectWebLockups(const QJsonObject &root,
                                          int maxCount) const;
+    // Shorts of a channel's Shorts tab (shortsLockupViewModel / reelItemRenderer).
+    QVector<VideoInfo> collectWebShorts(const QJsonObject &root,
+                                        int maxCount) const;
     // Channel card from the "Información" browse: c4TabbedHeaderRenderer
     // (title, avatar, subscribers, handle) + channelAboutMetadataRenderer
     // (description, country, canonical url).
@@ -381,15 +391,19 @@ private:
     // single-request generator/waiter. If there is no valid cache or there is a
     // request in flight for that videoId, it does nothing and the in-flight
     // request ends up re-emitting hlsReady/masterReady to everyone waiting.
-    bool serveCachedHls(const QString &videoId, bool allowConsumed = false);
+    bool serveCachedHls(const QString &videoId, bool allowConsumed = false,
+                        const QString &playerParams = QString());
     bool serveCachedMaster(const QString &videoId);
     qint64 expireFromUrl(const QString &url) const;
     void abortHedge();
     void launchHedgePlayer();
     void handlePrefetchPlayer(const QString &videoId, int maxHeight,
-                              bool preferAv1, bool ok, const QByteArray &body);
+                              bool preferAv1, const QString &playerParams,
+                              bool ok, const QByteArray &body);
     void evictOldCacheEntries();
     friend bool prefetchCacheSelfTest();
+    friend bool reelFilterSelfTest();
+    friend bool shortsChannelBrowseSelfTest();
 
     // Translated detail of the current video: normal POST /next and emits
     // currentDetailReady with the videoMetadataRenderer (title and description
@@ -461,6 +475,7 @@ private:
         qint64 av1FragmentsStart = -1;
         QString sabrUrl;
         QString ustreamerConfig;
+        QString playerParams;
     };
     QHash<QString, HlsCacheEntry> m_hlsCache;
     // Single-flight per phase: if there is already an HLS or master request in flight
@@ -477,8 +492,13 @@ private:
     // Isolated background prefetch state (never touches m_videoId/m_flightVideoId).
     bool m_prefetchInFlight = false;
     QString m_prefetchVideoId;
+    QString m_prefetchPlayerParams;
     int m_prefetchMaxHeight = 1080;
     bool m_prefetchPreferAv1 = false;
+
+    // Current /player request hint from a Shorts reelWatchEndpoint. Empty for
+    // regular videos; not persisted in the per-video stream cache.
+    QString m_flightPlayerParams;
 
     // Async sidx fetch state for active player resolution.
     bool m_sidxInFlight = false;

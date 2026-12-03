@@ -39,6 +39,7 @@
 #include "../../models.h"
 #include "../../player_controller.h"
 #include "../../playerwidget.h"
+#include "../../reels_filter.h"
 #include "../../yt.h"
 #include "../format.h"
 #include "../icons.h"
@@ -718,7 +719,7 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
     m_ovNextBtn = makeIconBtn(m_ctrlBar);
     nt::bindTooltip(m_ovNextBtn, "player.next");
     connect(m_ovNextBtn, &QPushButton::clicked, this, [this]() {
-        if (m_player->hasNext())
+        if (m_player->hasNext() || m_player->shortsCanRequestNext())
             m_player->next();
     });
     btnRow->addWidget(m_ovNextBtn);
@@ -1761,7 +1762,9 @@ void WatchPage::onDurationKnown(double seconds)
     // cut it; isLive is also compared for the rare case of a repeated duration with
     // the state changed.
     const bool live = m_player->currentIsLive();
-    if (known && cached.durationSeconds == dur && cached.isLive == live)
+    const bool isShort = cur.isShort || (known && cached.isShort);
+    if (known && cached.durationSeconds == dur && cached.isLive == live
+        && cached.isShort == isShort)
         return; // already up to date: do not write for no reason
     if (known) {
         // Fill in only what is missing: the upsert is INSERT OR REPLACE, so
@@ -1780,10 +1783,12 @@ void WatchPage::onDurationKnown(double seconds)
             cached.publishedAt = cur.publishedAt;
         cached.durationSeconds = dur;
         cached.isLive = live;
+        cached.isShort = isShort;
     } else {
         cached = cur;
         cached.durationSeconds = dur;
         cached.isLive = live;
+        cached.isShort = isShort;
     }
     m_cache->upsert(cached);
 }
@@ -1831,12 +1836,15 @@ void WatchPage::onDetailReady(const VideoInfo &video, const QString &desc,
     // real duration already cached by onDurationKnown(). "Continuar viendo" filters
     // by duration > 0, so losing it would drop the video from the list.
     VideoInfo toCache = video;
-    if (toCache.durationSeconds <= 0) {
+    if (m_cache) {
         VideoInfo known;
-        if (m_cache->get(toCache.id, known) && known.durationSeconds > 0)
+        const bool hasKnown = m_cache->get(toCache.id, known);
+        if (toCache.durationSeconds <= 0 && hasKnown && known.durationSeconds > 0)
             toCache.durationSeconds = known.durationSeconds;
+        toCache.isShort = toCache.isShort || (hasKnown && known.isShort)
+                          || m_player->current().isShort;
+        m_cache->upsert(toCache);
     }
-    m_cache->upsert(toCache);
 }
 
 // Translated detail of the current video (/next): title and description in the
@@ -2195,19 +2203,38 @@ void WatchPage::onVideoSizeChanged(int width, int height)
 {
     if (height <= 0 || !m_player->isActive())
         return;
-    m_videoHeight = height;
+    const int nomH = nominalVideoHeight(width, height);
+    m_videoHeight = nomH;
     // Requested quality (the last one saved by the user or when clicking the menu):
     // the button must show that quality while the file has it.
     const int requested = idxToQuality(m_qualityIndex);
-    const int visible = (requested <= height) ? requested : height;
+    const int visible = (requested <= nomH) ? requested : nomH;
     // The quality button is the settings icon: the active resolution lives in
     // the tooltip (the text chip left with the new row).
     m_quality->setToolTip(
         nt::tr("watch.qualityTip").arg(visible));
+    // If a Short was opened directly via /shorts/<id> URL, persist isShort once
+    // the real vertical frame dimensions arrive so it stays out of Continue Watching.
+    if (m_cache && reels::thumbnailIsVertical(width, height)) {
+        const VideoInfo cur = m_player->current();
+        if (!cur.id.isEmpty()) {
+            VideoInfo cached;
+            if (m_cache->get(cur.id, cached)) {
+                if (!cached.isShort) {
+                    cached.isShort = true;
+                    m_cache->upsert(cached);
+                }
+            } else {
+                VideoInfo toCache = cur;
+                toCache.isShort = true;
+                m_cache->upsert(toCache);
+            }
+        }
+    }
     // The menu is anchored with m_quality->mapTo(anchor, ...) when it opens
     // (toggleQualityMenu), so it follows the button without readjusting anything here.
-    NT_DEBUG("E2E combo sync %dx%d requested=%d button=%d\n",
-             width, height, requested, visible);
+    NT_DEBUG("E2E combo sync %dx%d nom=%d requested=%d button=%d\n",
+             width, height, nomH, requested, visible);
 }
 
 int WatchPage::idxToQuality(int idx) const
@@ -2536,7 +2563,7 @@ void WatchPage::updateOverlayIcons()
     // every setIcon() schedules a repaint of that button, which ends up
     // recomposing the video area. When nothing changed, none of it is needed.
     int sig = (m_player->isPaused() ? 1 : 0)
-              | (m_player->hasNext() ? 2 : 0)
+              | ((m_player->hasNext() || m_player->shortsCanRequestNext()) ? 2 : 0)
               | (m_player->previousAvailable() ? 4 : 0)
               | (m_player->shuffle() ? 8 : 0)
               | (m_player->repeat() ? 16 : 0)
@@ -2552,7 +2579,8 @@ void WatchPage::updateOverlayIcons()
     m_ovPlayBtn->setIcon(nt::playerIcon(
         m_player->isPaused() ? nt::PlayerIcon::Play : nt::PlayerIcon::Pause,
         nt::kText, 22));
-    m_ovNextBtn->setEnabled(m_player->hasNext());
+    m_ovNextBtn->setEnabled(m_player->hasNext()
+                             || m_player->shortsCanRequestNext());
     m_ovNextBtn->setIcon(nt::playerIcon(nt::PlayerIcon::Next, nt::kText, 20));
     if (m_ovPrevBtn) {
         // Enabled if there is a previous one OR if the current one is already advanced (restart):

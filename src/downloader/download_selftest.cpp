@@ -177,6 +177,22 @@ bool downloadPlanSelfTest()
     // --- the size of the audio, for the menu ---
     check(audioBytesOf(formats) == 3449447,
           "el tamaño del audio se lee para mostrarlo en el menu");
+
+    // --- vertical Short formats respect nominal height cap ---
+    QJsonArray shortFmts;
+    QJsonObject sh1080 = fmt(QStringLiteral("video/mp4; codecs=\"avc1.640028\""),
+                             1920, 2000000, QStringLiteral("https://x/s1080"));
+    sh1080.insert(QStringLiteral("width"), 1080);
+    QJsonObject sh720 = fmt(QStringLiteral("video/mp4; codecs=\"avc1.4D401F\""),
+                            1280, 1000000, QStringLiteral("https://x/s720"));
+    sh720.insert(QStringLiteral("width"), 720);
+    shortFmts.append(sh1080);
+    shortFmts.append(sh720);
+    shortFmts.append(fmt(QStringLiteral("audio/mp4; codecs=\"mp4a.40.2\""), 0,
+                         300000, QStringLiteral("https://x/saudio")));
+    const dl::Plan sp = dl::planFromFormats(shortFmts, 720, QString(), testRank);
+    check(sp.valid && sp.options.size() == 1 && sp.options.first().height == 720,
+          "planFromFormats con tope 720 elige el Short 720x1280 como 720p");
     check(audioBytesOf(QJsonArray()) == 0,
           "sin audio no hay tamaño de audio");
 

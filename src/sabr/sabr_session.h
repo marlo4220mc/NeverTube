@@ -180,6 +180,7 @@ private:
     qint64 m_playerTimeMs = 0;
     int m_requestNumber = 0;
     int m_emptyStreak = 0;
+    int m_emptyReadaheadStreak = 0;
     int m_newSegmentsInReq = 0;
     bool m_redirected = false;
     bool m_readyEmitted = false;
@@ -210,6 +211,7 @@ private:
     bool m_reusedSocket = false;
     UmpStreamParser m_ump;
     SabrMediaCache m_diskCache;
+    friend bool sabrProtoSelfTest();
 };
 
 } // namespace sabr

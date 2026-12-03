@@ -5,6 +5,8 @@
 #include <QRandomGenerator>
 #include <QTimer>
 
+#include <cstdio>
+
 #include "db/repositories.h"
 #include "debug.h"
 #include "i18n.h"
@@ -74,13 +76,14 @@ PlayerController::PlayerController(Yt *yt, PlayerWidget *player,
             nextIdx = nextPlayableIndex(0);
         if (nextIdx < 0 || nextIdx == m_index)
             return;
-        const QString nextId = m_queue.at(nextIdx).id;
+        const VideoInfo &next = m_queue.at(nextIdx);
+        const QString nextId = next.id;
         if (nextId.size() != 11 || nextId == m_lastPrefetchedNextId)
             return;
         m_lastPrefetchedNextId = nextId;
         NT_DEBUG("E2E queue prefetch nextIdx=%d id=%s\n", nextIdx,
                  nextId.toUtf8().constData());
-        m_yt->prefetchStream(nextId, m_maxHeight);
+        m_yt->prefetchStream(nextId, m_maxHeight, next.playerParams);
     });
     if (m_yt) {
         connect(m_yt, &Yt::streamInterrupted, this,
@@ -164,11 +167,50 @@ void PlayerController::playQueue(const QVector<VideoInfo> &videos,
     if (videos.isEmpty() || startIndex < 0 || startIndex >= videos.size())
         return;
     m_indexStartMs.clear();
+    m_shortsSession = videos.at(startIndex).isShort;
+    m_shortsLoading = false;
     if (startPositionMs > 0)
         m_indexStartMs.insert(startIndex, startPositionMs);
     m_queue = videos;
     emit queueChanged();
     playIndex(startIndex);
+}
+
+void PlayerController::setShortsSession(bool enabled)
+{
+    m_shortsSession = enabled;
+    if (!enabled)
+        m_shortsLoading = false;
+    if (!enabled && m_prefetchTimer)
+        m_prefetchTimer->stop();
+    if (enabled)
+        scheduleNextPrefetch();
+}
+
+void PlayerController::setShortsLoading(bool loading)
+{
+    if (m_shortsLoading == loading)
+        return;
+    m_shortsLoading = loading;
+    emit queueChanged();
+}
+
+void PlayerController::setCurrentPlayerParams(const QString &playerParams)
+{
+    if (m_index < 0 || m_index >= m_queue.size() || playerParams.isEmpty())
+        return;
+    VideoInfo &current = m_queue[m_index];
+    if (!current.playerParams.isEmpty())
+        return;
+    current.playerParams = playerParams;
+    emit metadataChanged();
+    // While a resolve is still in flight it was launched without the params:
+    // restarting it with the hint is what turns "plays the first frame
+    // without the Shorts context" into a correctly resolved Short.
+    if (m_phase == QLatin1String("playing")
+        || m_phase == QLatin1String("paused")
+        || m_phase == QLatin1String("loading"))
+        reloadCurrent();
 }
 
 void PlayerController::appendVideos(const QVector<VideoInfo> &videos)
@@ -325,7 +367,7 @@ void PlayerController::startResolve(bool forceRefresh, bool allowConsumed)
                                        resolveFailed(message);
                                });
     m_yt->resolveStream(m_queue[m_index].id, m_maxHeight, forceRefresh,
-                        allowConsumed);
+                        allowConsumed, m_queue[m_index].playerParams);
 }
 
 void PlayerController::onStreamResolved(const StreamInfo &stream)
@@ -391,7 +433,10 @@ void PlayerController::onPlayerState()
         }
     } else if (s == QLatin1String("ended")) {
         savePosition();
-        next();
+        if (!m_shortsSession)
+            next();
+        else
+            setPhase(QStringLiteral("paused"));
         if (!hasNext() && !m_repeat)
             setPhase(QStringLiteral("paused"));
     } else if (s == QLatin1String("error")) {
@@ -447,6 +492,8 @@ void PlayerController::scheduleNextPrefetch()
     if (nextIdx < 0 && m_repeat)
         nextIdx = nextPlayableIndex(0);
     if (nextIdx < 0 || nextIdx == m_index)
+        return;
+    if (m_shortsSession && !m_queue.at(nextIdx).isShort)
         return;
     const QString nextId = m_queue.at(nextIdx).id;
     if (nextId.size() != 11 || nextId == m_lastPrefetchedNextId)
@@ -547,11 +594,40 @@ void PlayerController::next()
         playIndex(n);
         return;
     }
+    if (shouldRequestShortsNext(m_shortsSession, m_shortsLoading,
+                                hasNext())) {
+        emit shortsNextRequested(current());
+        return;
+    }
     if (!m_repeat || m_queue.isEmpty())
         return;
     const int first = nextPlayableIndex(0);
     if (first >= 0)
         playIndex(first);
+}
+
+bool shortsSessionSelfTest()
+{
+    // "Siguiente" is requested ONLY inside a Shorts session that is still
+    // loading and has no next item queued. Outside a session, while not
+    // loading, or when the queue already has a next item, the request must
+    // not go out: that is what keeps normal playback and the manual advance
+    // from fighting each other.
+    bool ok = true;
+    const auto check = [&ok](bool cond, const char *what) {
+        std::printf("  SHORTS-SESSION %s: %s\n", cond ? "OK" : "FAIL", what);
+        ok = ok && cond;
+    };
+    check(!shouldRequestShortsNext(false, true, false),
+          "sin sesion Shorts no se pide Siguiente");
+    check(!shouldRequestShortsNext(true, false, false),
+          "sin carga pendiente no se pide Siguiente");
+    check(!shouldRequestShortsNext(true, true, true),
+          "con siguiente en cola no se pide Siguiente");
+    check(shouldRequestShortsNext(true, true, false),
+          "en sesion cargando y sin siguiente se pide Siguiente");
+    std::printf("SHORTS-SESSION SELFTEST %s\n", ok ? "OK" : "FAIL");
+    return ok;
 }
 
 int PlayerController::nextPlayableIndex(int from) const

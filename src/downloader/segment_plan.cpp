@@ -1,7 +1,7 @@
 #include "segment_plan.h"
 
 #include "../i18n.h"
-
+#include "../models.h"
 #include "../video_variant.h"
 
 #include <QJsonArray>
@@ -93,7 +93,9 @@ Plan planFromFormats(const QJsonArray &adaptiveFormats, int maxHeight,
         const QString mime = f.value(QStringLiteral("mimeType")).toString();
         if (!mime.startsWith(QLatin1String("video/")))
             continue;
-        const int h = f.value(QStringLiteral("height")).toInt();
+        const int w = f.value(QStringLiteral("width")).toInt();
+        const int h = nominalVideoHeight(
+            w, f.value(QStringLiteral("height")).toInt());
         // maxHeight <= 0 means NO cap: the download is not the playback,
         // and the person asked for a file (the menu offers the resolutions
         // the video really has).

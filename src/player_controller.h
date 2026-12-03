@@ -30,6 +30,15 @@ public:
     // startPositionMs>0 resumes the first video from that position.
     void playQueue(const QVector<VideoInfo> &videos, int startIndex,
                    qlonglong startPositionMs = 0);
+    void setShortsSession(bool enabled);
+    bool shortsSession() const { return m_shortsSession; }
+    void setShortsLoading(bool loading);
+    void setCurrentPlayerParams(const QString &playerParams);
+    bool shortsCanRequestNext() const
+    {
+        return shouldRequestShortsNext(m_shortsSession, m_shortsLoading,
+                                       hasNext());
+    }
     // Appends videos at the end of the queue, skipping ids already present
     // (avoids repeating related videos already in the list). Emits
     // queueChanged() if anything was added. Does not touch the playing item.
@@ -171,6 +180,7 @@ signals:
     // was shown again (updateOverlayIcons), so raising/lowering with the
     // arrows was not visible until the overlay re-appeared.
     void volumeChanged();
+    void shortsNextRequested(const VideoInfo &current);
 
 private slots:
     void onPlayerState();
@@ -245,6 +255,8 @@ private:
     // True when what is playing is a local file (a download): it does NOT
     // go to the history.
     bool m_isLocalFile = false;
+    bool m_shortsSession = false;
+    bool m_shortsLoading = false;
     qlonglong m_pendingStartMs = 0;
     QTimer *m_flushTimer = nullptr;
     QTimer *m_prefetchTimer = nullptr;
@@ -269,3 +281,5 @@ private:
     QMetaObject::Connection m_errConn;
     QMetaObject::Connection m_cacheConn;
 };
+
+bool shortsSessionSelfTest();

@@ -143,6 +143,20 @@ bool videoVariantSelfTest()
     check(bestWebm.value(QStringLiteral("url")).toString() == QLatin1String("https://x/opus-low"),
           "sin mp4 gana el mas chico de la familia");
 
+    // Vertical Short formats (720x1280, 1080x1920) report nominal tier (720, 1080).
+    QJsonArray shortFmts;
+    QJsonObject s1080 = fmt(QStringLiteral("video/mp4; codecs=\"avc1.640028\""),
+                            1920, 2000000, QStringLiteral("https://x/s1080"));
+    s1080.insert(QStringLiteral("width"), 1080);
+    QJsonObject s720 = fmt(QStringLiteral("video/mp4; codecs=\"avc1.4D401F\""),
+                           1280, 1000000, QStringLiteral("https://x/s720"));
+    s720.insert(QStringLiteral("width"), 720);
+    shortFmts.append(s1080);
+    shortFmts.append(s720);
+    const QVector<VideoVariant> sv = videoVariantsOf(shortFmts);
+    check(sv.size() == 2 && sv.at(0).height == 1080 && sv.at(1).height == 720,
+          "un Short vertical usa el lado corto como resolucion (1080 y 720)");
+
     std::printf("VARIANT SELFTEST %s\n", ok ? "OK" : "FAIL");
     return ok;
 }

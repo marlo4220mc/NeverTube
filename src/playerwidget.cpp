@@ -13,6 +13,7 @@
 
 #include "debug.h"
 #include "i18n.h"
+#include "models.h"
 #include "playback_backend.h"
 
 // Playback time with no active audio track that declares the stream gated
@@ -449,10 +450,11 @@ void PlayerWidget::onVideoHeight(qint64 height)
     // the stream's real height (at FILE_LOADED it is still 0). Starting with
     // a few seconds of cached content removes the micro-pauses of the first
     // seconds (closing of YouTube's fast-start after the http_multiple ramp).
-    if (m_initialBufferSecs > 0.0 && m_videoH >= 1000
+    const int nomH = nominalVideoHeight(int(m_videoW), int(m_videoH));
+    if (m_initialBufferSecs > 0.0 && nomH >= 1000
         && !(m_bufferTimer && m_bufferTimer->isActive())) {
         const double target = m_initialBufferSecs
-                              * qMax(1.0, double(m_videoH) / 1080.0);
+                              * qMax(1.0, double(nomH) / 1080.0);
         if (m_backend->cacheDuration() < target && !m_backend->cacheIdle()) {
             if (!m_bufferTimer) {
                 m_bufferTimer = new QTimer(this);
@@ -625,8 +627,9 @@ void PlayerWidget::checkInitialBuffer()
     }
     // More resolution = more headroom needed: 1080p asks for `secs`, higher
     // heights scale proportionally (e.g. 2160p asks for double).
+    const int nomH = nominalVideoHeight(int(m_videoW), int(m_videoH));
     const double target = m_initialBufferSecs
-                          * qMax(1.0, double(m_videoH) / 1080.0);
+                          * qMax(1.0, double(nomH) / 1080.0);
     NT_DEBUG("E2E buffer wait cache=%.1f target=%.1f idle=%d\n", cacheDur,
              target, cacheIdle ? 1 : 0);
     if (cacheDur >= target || cacheIdle) {

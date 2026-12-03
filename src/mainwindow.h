@@ -239,6 +239,10 @@ private:
     QString m_searchUrlId;
     QString m_preferredPlaylistVideoId;
     bool m_openingPlaylist = false;
+    QString m_shortsChannelId;
+    bool m_shortsMoreInFlight = false;
+    bool m_shortsAdvancePending = false;
+    QSet<QString> m_shortsSeen;
 
     HomePage *m_home = nullptr;
     SearchPage *m_search = nullptr;

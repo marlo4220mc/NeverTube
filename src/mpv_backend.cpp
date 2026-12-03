@@ -21,6 +21,7 @@
 #include <mpv/render_gl.h>
 
 #include "debug.h"
+#include "models.h"
 
 static void *getProcAddress(void *ctx, const char *name)
 {
@@ -540,6 +541,7 @@ int MpvBackend::probeMaxVideoHeight() const
             if (!entry || entry->format != MPV_FORMAT_NODE_MAP)
                 continue;
             QString type, codec;
+            int64_t w = 0;
             int64_t h = 0;
             for (int j = 0; j < entry->u.list->num; ++j) {
                 const QString k = QString::fromUtf8(
@@ -553,15 +555,19 @@ int MpvBackend::probeMaxVideoHeight() const
                 else if (k == QLatin1String("codec")
                         && v->format == MPV_FORMAT_STRING)
                     codec = QString::fromUtf8(v->u.string);
+                else if (k == QLatin1String("demux-w")
+                        && v->format == MPV_FORMAT_INT64)
+                    w = v->u.int64;
                 else if (k == QLatin1String("demux-h")
                         && v->format == MPV_FORMAT_INT64)
                     h = v->u.int64;
             }
+            const int nomH = nominalVideoHeight(int(w), int(h));
             if (type == QLatin1String("video")
                     && codec != QLatin1String("mjpeg")
-                    && h > 0
-                    && maxH < int(h))
-                maxH = int(h);
+                    && nomH > 0
+                    && maxH < nomH)
+                maxH = nomH;
         }
     }
     mpv_free_node_contents(&node);
