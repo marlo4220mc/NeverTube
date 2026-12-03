@@ -1276,6 +1276,11 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
                                      "shorts.refresh");
     m_shortsRefreshBtn->setProperty("shortsAction", QStringLiteral("refresh"));
     m_shortsRefreshBtn->hide();
+    // "No me interesa" / "Ocultar canal": the overflow of the Shorts column,
+    // the same two actions the phone app puts under the ⋮ of a reel.
+    m_shortsMoreBtn = makeSideBtn(nt::icon(nt::Icon::More, nt::kText, 22),
+                                  "shorts.more");
+    m_shortsMoreBtn->setProperty("shortsAction", QStringLiteral("more"));
     m_shortsSide->hide();
 
     // Cover of the feed (loading / error): black, over the player area, with
@@ -1407,6 +1412,21 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
             &WatchPage::shortsRetryRequested);
     connect(m_shortsRefreshBtn, &QPushButton::clicked, this,
             &WatchPage::shortsRefreshRequested);
+    connect(m_shortsMoreBtn, &QPushButton::clicked, this, [this]() {
+        const VideoInfo v = m_player->current();
+        QMenu menu(this);
+        QAction *notInterested =
+            menu.addAction(nt::tr("shorts.notInterested"));
+        QAction *hideChannel = menu.addAction(nt::tr("shorts.hideChannel"));
+        // An isolated Short without a known channel cannot hide one.
+        hideChannel->setEnabled(!v.channelId.isEmpty());
+        QAction *chosen = menu.exec(m_shortsMoreBtn->mapToGlobal(
+            QPoint(0, m_shortsMoreBtn->height())));
+        if (chosen == notInterested)
+            emit shortsNotInterestedRequested();
+        else if (chosen == hideChannel)
+            emit shortsHideChannelRequested();
+    });
 
     // Player "Back": a floating link over the video that ONLY appears
     // with the mouse. It lives inside the overlay page (gl, transparent
@@ -1781,6 +1801,10 @@ void WatchPage::setShortsRefreshEnabled(bool on)
     m_shortsRefreshEnabled = on;
     if (m_shortsRefreshBtn)
         m_shortsRefreshBtn->setVisible(on);
+    // The ⋮ overflow ("No me interesa" / "Ocultar canal") only makes sense for
+    // the tab's reel feed, the same surface the refresh button belongs to.
+    if (m_shortsMoreBtn)
+        m_shortsMoreBtn->setVisible(on);
     if (m_shortsSide)
         m_shortsSide->adjustSize();
     if (m_shortsMode)
@@ -1888,6 +1912,10 @@ void WatchPage::updateShortsInfo()
         m_shortsRefreshBtn->setVisible(m_shortsRefreshEnabled);
         m_shortsRefreshBtn->setIcon(
             nt::icon(nt::Icon::Refresh, nt::kText, 22));
+    }
+    if (m_shortsMoreBtn) {
+        m_shortsMoreBtn->setVisible(m_shortsRefreshEnabled);
+        m_shortsMoreBtn->setIcon(nt::icon(nt::Icon::More, nt::kText, 22));
     }
     m_shortsSide->adjustSize();
     const bool canPrev =

@@ -37,6 +37,7 @@ enum class Icon {
     ArrowUp,
     ArrowDown,
     WatchLater,
+    More,
 };
 
 QIcon icon(Icon kind, const QColor &color, int size = 20);

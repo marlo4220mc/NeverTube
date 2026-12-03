@@ -472,6 +472,17 @@ QIcon icon(Icon kind, const QColor &color, int size)
     case Icon::Back:
         paintArrow(p, r, false);
         break;
+    case Icon::More: {
+        // Vertical ellipsis.
+        const qreal cx = r.center().x();
+        const qreal rad = size * 0.055;
+        p.setPen(Qt::NoPen);
+        p.setBrush(color);
+        for (int i = -1; i <= 1; ++i)
+            p.drawEllipse(QPointF(cx, r.center().y() + i * size * 0.22), rad,
+                          rad);
+        break;
+    }
     case Icon::ArrowUp:
     case Icon::ArrowDown: {
         const bool up = (kind == Icon::ArrowUp);

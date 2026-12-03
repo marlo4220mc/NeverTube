@@ -60,6 +60,13 @@ public:
     // queueChanged() if it removes something. Returns false if nothing was
     // removed.
     bool removeFromQueue(int index);
+    // Shorts "No me interesa" / "Ocultar canal": removes the PLAYING video and,
+    // when channelId is not empty, every queued video of that channel, then
+    // plays the next survivor (or stops if nothing is left). Unlike
+    // removeFromQueue it DOES remove the current one, which is exactly the
+    // point of the action: the Short disappears under the new one. Keeps the
+    // Shorts session flags so the feed keeps extending.
+    void dropCurrentAndAdvance(const QString &channelId = QString());
     void playIndex(int index);
     // Plays a LOCAL file (a downloaded video). It does NOT go through the
     // resolver: the file is already on the disk. The queue is replaced with

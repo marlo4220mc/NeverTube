@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QSet>
 #include <QString>
 #include <QVector>
 
@@ -198,4 +199,30 @@ inline ShortsGestureOutcome shortsGestureOutcome(bool holdFired, bool scrubbed,
     if (doubleClick)
         return ShortsGestureOutcome::DoubleTap;
     return ShortsGestureOutcome::Tap;
+}
+
+// Leaving the Player page: the Shorts TAB feed (shortsFeed) is KEPT — paused
+// if it was playing, left resolving otherwise — so returning to the tab
+// resumes the same Short (MainWindow's page-change handler + startShortsFeed's
+// resume path). Any other Shorts surface (a channel Short, shortsFeed false)
+// is released as before: it has no resume path and no mini player. A normal
+// video returns false and keeps playing in the mini player. Pure so
+// --selftest-shorts-session can pin it without a window.
+inline bool shortsKeepsFeedOnLeave(bool leavingPlayerPage, bool shortsFeed,
+                                   bool shortsSession)
+{
+    return leavingPlayerPage && shortsFeed && shortsSession;
+}
+
+// Whether a feed entry must be dropped before it reaches the queue because the
+// person marked it "No me interesa" or hid its channel (Shorts feed memory).
+// The id set wins even if the channel is empty (isolated links). Pure so the
+// filter cannot drift from its selftest.
+inline bool shortsEntryHidden(const QString &videoId, const QString &channelId,
+                              const QSet<QString> &notInterested,
+                              const QSet<QString> &hiddenChannels)
+{
+    if (!videoId.isEmpty() && notInterested.contains(videoId))
+        return true;
+    return !channelId.isEmpty() && hiddenChannels.contains(channelId);
 }

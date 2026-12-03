@@ -98,6 +98,10 @@ signals:
     void shortsRetryRequested();
     // The user asked to refresh the Shorts tab feed (side button or F5/Ctrl+R).
     void shortsRefreshRequested();
+    // The user marked the current Short "No me interesa" / hid its channel
+    // (the ⋮ menu of the Shorts side column).
+    void shortsNotInterestedRequested();
+    void shortsHideChannelRequested();
 
 private slots:
     void onCurrentChanged();
@@ -396,6 +400,7 @@ private:
     QPushButton *m_shortsSaveBtn = nullptr;
     QPushButton *m_shortsMuteBtn = nullptr;
     QPushButton *m_shortsRefreshBtn = nullptr;
+    QPushButton *m_shortsMoreBtn = nullptr;
     QWidget *m_shortsBusy = nullptr;
     QLabel *m_shortsBusyText = nullptr;
     QPushButton *m_shortsRetryBtn = nullptr;

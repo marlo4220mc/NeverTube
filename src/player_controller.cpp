@@ -324,6 +324,55 @@ bool PlayerController::removeFromQueue(int index)
     return true;
 }
 
+void PlayerController::dropCurrentAndAdvance(const QString &channelId)
+{
+    if (m_index < 0 || m_index >= m_queue.size())
+        return;
+    const QString droppedId = m_queue.at(m_index).id;
+    // Resume positions keyed by id: reindexing them by old index would point at
+    // the wrong video after the removals.
+    QHash<QString, qlonglong> startById;
+    for (auto it = m_indexStartMs.constBegin(); it != m_indexStartMs.constEnd();
+         ++it) {
+        if (it.key() >= 0 && it.key() < m_queue.size())
+            startById.insert(m_queue.at(it.key()).id, it.value());
+    }
+    QVector<VideoInfo> kept;
+    kept.reserve(m_queue.size());
+    int newIndex = -1;
+    for (int i = 0; i < m_queue.size(); ++i) {
+        const VideoInfo &v = m_queue.at(i);
+        const bool drop = v.id == droppedId
+                          || (!channelId.isEmpty() && v.channelId == channelId);
+        if (drop)
+            continue;
+        // The first survivor AFTER the playing one is the new current; if there
+        // is none, the last survivor is.
+        if (newIndex < 0 && i > m_index)
+            newIndex = kept.size();
+        kept.append(v);
+    }
+    if (kept.isEmpty()) {
+        stop();
+        return;
+    }
+    if (newIndex < 0)
+        newIndex = kept.size() - 1;
+    // current() reads m_queue[m_index], so detach the index BEFORE swapping the
+    // queue: playIndex() -> savePosition() would otherwise record an unrelated
+    // video while the index still pointed into the old one.
+    m_index = -1;
+    m_queue = kept;
+    m_indexStartMs.clear();
+    for (int i = 0; i < kept.size(); ++i) {
+        const qlonglong ms = startById.value(kept.at(i).id, 0);
+        if (ms > 0)
+            m_indexStartMs.insert(i, ms);
+    }
+    emit queueChanged();
+    playIndex(newIndex);
+}
+
 // Plays a file that is already on the disk (a download). The resolver is
 // NOT involved: there is nothing to resolve, and asking YouTube for a
 // video that is already downloaded would be wrong (and it would fail when
@@ -737,6 +786,68 @@ bool shortsSessionSelfTest()
     pc.stop();
     check(!pc.shortsSession() && !pc.shortsCanRequestPrev(),
           "stop() limpia shortsPrevAvailable");
+
+    // Leaving the Player page keeps the Shorts TAB feed (so returning resumes
+    // the same Short) but releases a channel Short (no resume path, no mini
+    // player) and never touches a normal video (mini player, as before).
+    check(shortsKeepsFeedOnLeave(true, true, true),
+          "salir de la pestana Shorts conserva el feed");
+    check(!shortsKeepsFeedOnLeave(true, true, false),
+          "sin sesion Shorts no hay nada que conservar");
+    check(!shortsKeepsFeedOnLeave(true, false, true),
+          "un Short de canal fuera del feed se libera al salir");
+    check(!shortsKeepsFeedOnLeave(false, true, true),
+          "en la propia pagina del reproductor no se toca el feed");
+
+    // Feed memory filter: "No me interesa" wins by id, "Ocultar canal" by
+    // channel; neither touches an unrelated Short.
+    {
+        const QSet<QString> notInterested{QStringLiteral("NI")};
+        const QSet<QString> hiddenChannels{QStringLiteral("CH_HIDDEN")};
+        check(shortsEntryHidden(QStringLiteral("NI"), QString(), notInterested,
+                                hiddenChannels),
+              "un Short marcado no me interesa se filtra");
+        check(shortsEntryHidden(QStringLiteral("X"), QStringLiteral("CH_HIDDEN"),
+                                notInterested, hiddenChannels),
+              "un Short de un canal oculto se filtra");
+        check(!shortsEntryHidden(QStringLiteral("X"), QStringLiteral("CH_OK"),
+                                 notInterested, hiddenChannels),
+              "un Short normal no se filtra");
+    }
+
+    // "No me interesa" removes the playing Short and advances to the next one;
+    // "Ocultar canal" removes every queued Short of that channel as well, and
+    // an emptied queue stops instead of leaving a dangling index.
+    {
+        PlayerController d(nullptr, nullptr, nullptr);
+        VideoInfo a;
+        a.id = QStringLiteral("A");
+        a.isShort = true;
+        a.channelId = QStringLiteral("CH9");
+        VideoInfo b;
+        b.id = QStringLiteral("B");
+        b.isShort = true;
+        b.channelId = QStringLiteral("CH2");
+        VideoInfo c;
+        c.id = QStringLiteral("C");
+        c.isShort = true;
+        c.channelId = QStringLiteral("CH1");
+        VideoInfo e;
+        e.id = QStringLiteral("E");
+        e.isShort = true;
+        e.channelId = QStringLiteral("CH3");
+        d.playQueue(QVector<VideoInfo>{a, b, c, e}, 1);
+        d.dropCurrentAndAdvance(QString());
+        check(d.queue().size() == 3 && d.current().id == QLatin1String("C"),
+              "no me interesa quita el Short actual y avanza al siguiente");
+        d.dropCurrentAndAdvance(QStringLiteral("CH1"));
+        check(d.queue().size() == 2 && d.current().id == QLatin1String("E"),
+              "ocultar canal quita todos los Shorts del canal y avanza");
+        d.playQueue(QVector<VideoInfo>{c}, 0);
+        d.dropCurrentAndAdvance(QString());
+        check(d.queue().isEmpty() && !d.isActive(),
+              "quitar el unico Short de la cola detiene el reproductor");
+    }
 
     std::printf("SHORTS-SESSION SELFTEST %s\n", ok ? "OK" : "FAIL");
     return ok;

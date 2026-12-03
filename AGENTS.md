@@ -1166,29 +1166,48 @@ ignorance).
 Shorts play only on their own vertical surface, like in the phone app. A
 Short is **never** detached to the mini player and is **never** published to
 the OS media controls (MPRIS/SMTC, hardware media keys, Bluetooth
-headphones): leaving the Shorts page stops it instead of leaving it playing
-in the background. The rule is the pure
+headphones). Leaving the **Shorts tab** while its reel is playing *pauses* it
+(never stops it), and returning to the tab resumes the same Short
+(`MainWindow`'s stack page-change handler + the `resume` branch of
+`startShortsFeed`, gated by the pure `shortsKeepsFeedOnLeave()` in
+`src/models.h`); a reel abandoned while it was still resolving is paused the
+moment the stream arrives (the `phaseChanged` handler), so it never plays with
+no visible surface. A Short opened explicitly from a channel has no resume path
+and no mini player, so it is released (`resetShortsState()` + `stop()`) like
+before. The background-session ban is the pure
 `videoKeepsBackgroundSession(shortsSession)` in `src/models.h`, used by
-`MainWindow::updateMiniPlayer`, by the stack page-change handler (which stops
-the session when the page is not the Player) and by
+`MainWindow::updateMiniPlayer`, by the stack page-change handler and by
 `updateSystemMedia` (which publishes an empty track with status `Stopped` and
 the transport disabled while the session is a Shorts one). The mini player
-visibility formula is `miniPlayerShouldShow()` in `mainwindow.cpp`. Both are
+visibility formula is `miniPlayerShouldShow()` in `mainwindow.cpp`. All are
 checked by `--selftest-shorts-session` and `--selftest-shorts-tab`.
 
 Over each Short the page paints its own chrome (`WatchPage::setShortsMode`):
 a translucent info card at the bottom left with the channel, the title, the
 views/date and a **Suscribirse** button, and an action column on the right
 with **Anterior**, **Siguiente**, **Me gusta**, **No me gusta**,
-**Compartir**, **Guardar en playlist**, **Silencio** and **Actualizar** (the
-last one only for the Shorts tab's reel feed). Subscribe writes to the same
+**Compartir**, **Guardar en playlist**, **Silencio** and, only for the Shorts
+tab's reel feed, **Más opciones** (the ⋮ overflow) and **Actualizar**. Subscribe
+writes to the same
 `SubscriptionsRepo` as the channel page and the normal Watch page (same
 `subscribed` QSS property, compact `#shortsSubscribe` style); share copies the
 canonical `https://www.youtube.com/shorts/<id>` URL (pure `shortsShareUrl()` in
 `models.h`); save opens the standard "Añadir a playlist" menu anchored to its
 button; mute toggles `PlayerController` and persists the setting. The column is
 clamped to the video area so it never overflows on short windows.
-`--selftest-shorts-tab` checks the four buttons, the mute toggle and the URL.
+`--selftest-shorts-tab` checks the four buttons, the overflow, the mute toggle
+and the URL.
+
+**The feed remembers.** Two session-wide sets in `MainWindow` (`m_shortsNotInterested`
+by video id and `m_shortsHiddenChannels` by channel id) survive refreshes and
+re-seeds, so a Short the person discarded never comes back. The ⋮ overflow
+offers **No me interesa** (drops the playing Short) and **Ocultar canal** (drops
+every queued Short of that channel); both advance to the next survivor with the
+pure keep/advance logic of `PlayerController::dropCurrentAndAdvance()`, which
+also reindexes the resume positions by id, and an emptied queue stops cleanly.
+Every page that arrives is filtered before it reaches the queue by the pure
+`shortsEntryHidden()` in `models.h`. `--selftest-shorts-session` covers the
+filter and the advance, including "Ocultar canal" over several queued Shorts.
 
 A thin **segmented progress bar** (`nt::ShortsProgressBar`,
 `src/ui/pages/shorts_progress_bar.h`) runs across the top of the video: one

@@ -878,6 +878,10 @@ MainWindow::MainWindow(QWidget *parent)
     });
     connect(m_watch, &WatchPage::shortsRefreshRequested, this,
             &MainWindow::refreshShortsFeed);
+    connect(m_watch, &WatchPage::shortsNotInterestedRequested, this,
+            &MainWindow::shortsNotInterested);
+    connect(m_watch, &WatchPage::shortsHideChannelRequested, this,
+            &MainWindow::shortsHideChannel);
 
     m_pages->addWidget(m_home);
     m_pages->addWidget(m_search);
@@ -1246,10 +1250,13 @@ MainWindow::MainWindow(QWidget *parent)
                 if (kind == Innertube::ShortsFeedKind::Prev) {
                     QVector<VideoInfo> freshPrev;
                     for (const VideoInfo &v : prevVideos) {
-                        if (!m_shortsSeen.contains(v.id)) {
-                            m_shortsSeen.insert(v.id);
-                            freshPrev.append(v);
-                        }
+                        if (m_shortsSeen.contains(v.id)
+                            || shortsEntryHidden(v.id, v.channelId,
+                                                 m_shortsNotInterested,
+                                                 m_shortsHiddenChannels))
+                            continue;
+                        m_shortsSeen.insert(v.id);
+                        freshPrev.append(v);
                     }
                     m_player.prependVideos(freshPrev);
                     m_player.setShortsPrevAvailable(hasPrev);
@@ -1313,10 +1320,13 @@ MainWindow::MainWindow(QWidget *parent)
                 // if a "Siguiente" is waiting for it.
                 QVector<VideoInfo> fresh;
                 for (const VideoInfo &v : videos) {
-                    if (!m_shortsSeen.contains(v.id)) {
-                        m_shortsSeen.insert(v.id);
-                        fresh.append(v);
-                    }
+                    if (m_shortsSeen.contains(v.id)
+                        || shortsEntryHidden(v.id, v.channelId,
+                                             m_shortsNotInterested,
+                                             m_shortsHiddenChannels))
+                        continue;
+                    m_shortsSeen.insert(v.id);
+                    fresh.append(v);
                 }
                 m_player.appendVideos(fresh);
                 if (hasPrev || m_yt->shortsFeedHasPrev())
@@ -1461,16 +1471,46 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_pages, &QStackedWidget::currentChanged, this,
             [this](int index) {
                 // Shorts are a surface of their own: no mini player and no OS
-                // media session. Leaving the vertical player stops playback
-                // instead of hiding it in the background like a normal video
-                // (the phone app behaves the same way).
-                if (index != 3 && m_player.isActive()
-                    && !videoKeepsBackgroundSession(m_player.shortsSession())) {
-                    resetShortsState();
-                    m_player.stop();
+                // media session. Leaving the Shorts TAB while its reel is
+                // playing PAUSES it instead of hiding it in the background
+                // like a normal video, so returning resumes the same Short
+                // (startShortsFeed's resume path). A Short opened explicitly
+                // from a channel has no resume path and no mini player, so it
+                // is released like before.
+                if (index != 3 && m_player.isActive()) {
+                    if (shortsKeepsFeedOnLeave(true, m_shortsFeedMode,
+                                               m_player.shortsSession())) {
+                        // Keep the reel. Pause it if it is playing, and
+                        // remember to pause it if it is still resolving (the
+                        // phaseChanged handler catches the arrival). A Short
+                        // the person paused by hand keeps no flag, so it stays
+                        // paused on return.
+                        const QString ph = m_player.phase();
+                        if (ph == QLatin1String("playing")) {
+                            m_player.playPause();
+                            m_shortsPausedByLeave = true;
+                        } else if (ph == QLatin1String("loading")) {
+                            m_shortsPausedByLeave = true;
+                        }
+                    } else if (!videoKeepsBackgroundSession(
+                                   m_player.shortsSession())) {
+                        // A channel Short outside the feed has no resume path
+                        // and no mini player: released like before.
+                        resetShortsState();
+                        m_player.stop();
+                    }
                 }
                 updateMiniPlayer();
                 updateDownloadPlaybackState();
+            });
+    connect(&m_player, &PlayerController::phaseChanged, this,
+            [this](const QString &phase) {
+                // A reel left loading when its tab was abandoned: the stream
+                // just arrived, so pause it now instead of playing it with no
+                // visible surface. The resume path clears the flag on return.
+                if (phase == QLatin1String("playing") && m_shortsPausedByLeave
+                    && m_pages && m_pages->currentIndex() != 3)
+                    m_player.playPause();
             });
     connect(m_yt, &Yt::radioReady, this, &MainWindow::onRadioReadyDiscover);
     connect(m_homeThumbs, &ThumbnailCache::ready, this, [this](const QString &key) {
@@ -2657,8 +2697,51 @@ void MainWindow::resetShortsState()
     m_shortsAdvancePending = false;
     m_shortsPrevPending = false;
     m_shortsUsedSoftTokens.clear();
+    m_shortsPausedByLeave = false;
     if (m_watch)
         m_watch->setShortsRefreshEnabled(false);
+}
+
+// "No me interesa" of the Shorts column: the current Short is taken out of the
+// queue and never comes back (the session-wide set survives refreshes); the
+// feed then keeps extending as usual.
+void MainWindow::shortsNotInterested()
+{
+    if (!m_shortsFeedMode || !m_player.shortsSession())
+        return;
+    const VideoInfo cur = m_player.current();
+    if (cur.id.isEmpty())
+        return;
+    m_shortsNotInterested.insert(cur.id);
+    m_shortsSeen.insert(cur.id);
+    NT_DEBUG("E2E shorts not interested id=%s\n",
+             cur.id.toUtf8().constData());
+    m_player.dropCurrentAndAdvance(QString());
+    // The queue may have run out (the last Short was discarded): re-seed the
+    // reel instead of leaving the tab with nothing to extend.
+    if (m_player.isActive())
+        requestMoreShortsFeed();
+    else
+        startShortsFeed();
+}
+
+// "Ocultar canal": every Short of this channel leaves the queue and the
+// channel is filtered out of every future page of the session.
+void MainWindow::shortsHideChannel()
+{
+    if (!m_shortsFeedMode || !m_player.shortsSession())
+        return;
+    const VideoInfo cur = m_player.current();
+    if (cur.channelId.isEmpty())
+        return;
+    m_shortsHiddenChannels.insert(cur.channelId);
+    NT_DEBUG("E2E shorts hide channel=%s\n",
+             cur.channelId.toUtf8().constData());
+    m_player.dropCurrentAndAdvance(cur.channelId);
+    if (m_player.isActive())
+        requestMoreShortsFeed();
+    else
+        startShortsFeed();
 }
 
 QString MainWindow::pickShortsSoftRefreshToken() const
@@ -2745,6 +2828,13 @@ void MainWindow::startShortsFeed()
             m_watch->setShortsStatus(QString());
         }
         requestMoreShortsFeed();
+        // Returning to the tab resumes a reel that was paused by leaving it; a
+        // Short the person paused by hand (no flag) stays paused.
+        if (m_shortsPausedByLeave) {
+            m_shortsPausedByLeave = false;
+            if (m_player.isPaused())
+                m_player.playPause();
+        }
         return;
     }
     if (m_shortsFeedMode && m_player.shortsSession() && !m_player.isActive()
@@ -3575,6 +3665,9 @@ void MainWindow::openWatchAt(const QVector<VideoInfo> &videos, int startIndex,
     m_shortsFallbackStage = 0;
     m_shortsPrevPending = false;
     m_shortsUsedSoftTokens.clear();
+    // A saved "paused because the tab was left" no longer applies: this open
+    // replaces the reel, so the Shorts tab must not auto-resume anything stale.
+    m_shortsPausedByLeave = false;
     if (m_watch)
         m_watch->setShortsRefreshEnabled(false);
     const bool startingShorts = videos.at(startIndex).isShort;
@@ -4045,9 +4138,15 @@ bool MainWindow::shortsTabSelfTest()
         QPushButton *shareBtn = findShortAct("share");
         QPushButton *saveBtn = findShortAct("save");
         QPushButton *muteBtn = findShortAct("mute");
+        QPushButton *moreBtn = findShortAct("more");
         check(shareBtn != nullptr, "accion Compartir existe en Shorts");
         check(saveBtn != nullptr, "accion Guardar en playlist existe en Shorts");
         check(muteBtn != nullptr, "accion Silencio existe en Shorts");
+        // The ⋮ overflow ("No me interesa" / "Ocultar canal") opens a modal
+        // menu, so the selftest pins its presence and tooltip instead of
+        // clicking it (a modal exec would block offscreen).
+        check(moreBtn != nullptr && !moreBtn->toolTip().isEmpty(),
+              "accion Mas opciones (No me interesa / Ocultar canal) existe");
         check(!shareBtn->toolTip().isEmpty()
                   && !shortsSub->text().isEmpty(),
               "acciones de Shorts traen texto/tooltip");

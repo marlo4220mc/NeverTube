@@ -274,6 +274,16 @@ private:
     bool m_shortsPrevPending = false;
     QSet<QString> m_shortsSeen;
     QSet<QString> m_shortsUsedSoftTokens;
+    // Feed memory of the whole SESSION (not per page): "No me interesa" ids and
+    // hidden channels never come back, even after a refresh or a re-seed. The
+    // pause-on-leave flag remembers that the reel was paused because the person
+    // left the tab, so returning to it resumes the same Short (but a Short the
+    // person paused by hand stays paused).
+    QSet<QString> m_shortsNotInterested;
+    QSet<QString> m_shortsHiddenChannels;
+    bool m_shortsPausedByLeave = false;
+    void shortsNotInterested();
+    void shortsHideChannel();
 
     HomePage *m_home = nullptr;
     SearchPage *m_search = nullptr;
