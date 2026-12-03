@@ -29,7 +29,7 @@ from PIL import Image
 # nt::kMuted (src/ui/theme.h).
 K_MUTED = (0x8F, 0x8F, 0x8F)
 
-KEYS = ("home", "search", "library", "downloads", "settings")
+KEYS = ("home", "search", "shorts", "library", "downloads", "settings")
 
 
 def recolor(path):

@@ -70,6 +70,7 @@ int main(int argc, char **argv)
     const QString dir = argv[1];
     // Bottom bar keys (setupNav in mainwindow.cpp).
     const QStringList keys = {QStringLiteral("home"), QStringLiteral("search"),
+                              QStringLiteral("shorts"),
                               QStringLiteral("library"),
                               QStringLiteral("settings"),
                               QStringLiteral("downloads")};
