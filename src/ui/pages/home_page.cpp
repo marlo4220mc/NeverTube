@@ -852,6 +852,13 @@ void HomePage::buildHomeSections(const QVector<HomeSection> &sections)
         };
         addChip(nt::tr("home.myContent"), m_contTitle, true);
         addChip(nt::tr("home.forYou"), m_homeTitle, false);
+        addChip(nt::tr("home.latest"), m_homeTitle, false);
+        addChip(nt::tr("home.music"), m_homeTitle, false);
+        addChip(nt::tr("home.cumbia"), m_homeTitle, false);
+        addChip(nt::tr("home.pop"), m_homeTitle, false);
+        addChip(nt::tr("home.live"), m_homeTitle, false);
+        addChip(nt::tr("home.games"), m_homeTitle, false);
+        addChip(nt::tr("home.programming"), m_homeTitle, false);
         for (int i = 1; i < m_homeShelves.size(); ++i) {
             const QString title = m_homeShelves.at(i).title->text();
             addChip(title, m_homeShelves.at(i).title, false);
