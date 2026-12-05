@@ -80,23 +80,19 @@ constexpr int kMaxPlayerHeight = 560;
 // following Qt's own press-and-hold feel. Below it the press is still a tap.
 constexpr int kShortsHoldMs = 500;
 
-// Video widths below which the control row trims
-// elements, from least to most priority (like YouTube: first the volume
-// slider, then the clock chip). The sums come from the code, not by eye
-// (the iconBtn buttons are 36 px; capsules have 2-4 px margins + 2 px gaps;
-// the clock chip ~108 px at 12 px: "0:00 / 18:41" plus 28 QSS padding):
-//   transport capsule (prev/play/next)                       120
-//   gap                                                        8
-//   volume capsule (mute 36 + slider 65)                     115  (< kCtrlWithVolMinW; 40 without slider)
-//   gap                                                        8
-//   clock chip (one clickable pill)                         ~108  (< kCtrlWithTimeMinW)
-//   center stretch (minimum)                                  12
-//   right actions capsule (6 buttons)                        234
-//   side margins of barLay (2 x 16)                           32
-// The capsules stay separated over the bottom gradient scrim; the thresholds
-// leave slack so the fixed-width volume slider never clips the capsules.
-constexpr int kCtrlWithVolMinW = 640;
-constexpr int kCtrlWithTimeMinW = 562;
+// Video widths below which the control row trims elements, from least to most
+// priority (like YouTube: first the volume slider, then the clock). The sums
+// come from the code, not by eye (each icon button is 36 px, the volume slider
+// 65 px, the clock ~84 px, 4 px gaps):
+//   left: play/prev/next/mute (4x36=144) + volume 65 + clock ~84 + gaps 20  = 313
+//   stretch (minimum)                                                         12
+//   right: 6 action buttons (6x36=216) + gaps 20                             236
+//   side margins of barLay (2 x 16)                                           32
+// The buttons/capsules sit FLAT on the bottom scrim, so there are no capsule
+// margins to compensate; the thresholds still leave slack so the fixed-width
+// volume slider never clips the row.
+constexpr int kCtrlWithVolMinW = 600;
+constexpr int kCtrlWithTimeMinW = 530;
 
 // Video area inside the overlay. gl1 (the layout that carries the box) used
 // contentsMargins 0, so the box took the whole width with no separator. This
@@ -731,22 +727,13 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
             [this](int value) { m_player->seek(value); });
     barLay->addWidget(m_ovSeek);
 
-    // Row 2: Separate floating translucent capsules (left cluster, open
-    // video center, right actions capsule)
+    // Row 2: FLAT controls directly on the scrim, like the reference: white
+    // icons and plain time text with NO pill/capsule backgrounds and no
+    // frames. Left cluster (transport, volume, time), open center over the
+    // video, right cluster (actions).
     auto *btnRow = new QHBoxLayout;
     btnRow->setContentsMargins(0, 0, 0, 0);
-    btnRow->setSpacing(8);
-
-    auto makeCapsule = [](QWidget *parent, int leftMargin, int rightMargin) {
-        auto *cap = new QWidget(parent);
-        cap->setObjectName(QStringLiteral("ovCapsule"));
-        cap->setAttribute(Qt::WA_StyledBackground, true);
-        cap->setFixedHeight(40);
-        auto *lay = new QHBoxLayout(cap);
-        lay->setContentsMargins(leftMargin, 2, rightMargin, 2);
-        lay->setSpacing(2);
-        return cap;
-    };
+    btnRow->setSpacing(4);
 
     auto makeIconBtn = [](QWidget *parent) {
         auto *b = new QPushButton(parent);
@@ -756,45 +743,36 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
         return b;
     };
 
-    // Capsule 1 (left): Transport (Prev, Play, Next)
-    QWidget *transportCap = makeCapsule(m_ctrlBar, 4, 4);
-    auto *transportLay = static_cast<QHBoxLayout *>(transportCap->layout());
-
-    m_ovPrevBtn = makeIconBtn(transportCap);
-    nt::bindTooltip(m_ovPrevBtn, "player.prev");
-    connect(m_ovPrevBtn, &QPushButton::clicked, this, [this]() {
-        m_player->previous();
-    });
-    transportLay->addWidget(m_ovPrevBtn);
-
-    m_ovPlayBtn = makeIconBtn(transportCap);
+    // Play, then Prev/Next (play stays at the far left, as in the reference).
+    m_ovPlayBtn = makeIconBtn(m_ctrlBar);
     m_ovPlayBtn->setObjectName(QStringLiteral("ovPlay"));
     nt::bindTooltip(m_ovPlayBtn, "player.playPause");
     connect(m_ovPlayBtn, &QPushButton::clicked, this,
             &WatchPage::onPlayPause);
-    transportLay->addWidget(m_ovPlayBtn);
+    btnRow->addWidget(m_ovPlayBtn);
 
-    m_ovNextBtn = makeIconBtn(transportCap);
+    m_ovPrevBtn = makeIconBtn(m_ctrlBar);
+    nt::bindTooltip(m_ovPrevBtn, "player.prev");
+    connect(m_ovPrevBtn, &QPushButton::clicked, this, [this]() {
+        m_player->previous();
+    });
+    btnRow->addWidget(m_ovPrevBtn);
+
+    m_ovNextBtn = makeIconBtn(m_ctrlBar);
     nt::bindTooltip(m_ovNextBtn, "player.next");
     connect(m_ovNextBtn, &QPushButton::clicked, this, [this]() {
         if (m_player->hasNext() || m_player->shortsCanRequestNext())
             m_player->next();
     });
-    transportLay->addWidget(m_ovNextBtn);
-    btnRow->addWidget(transportCap);
+    btnRow->addWidget(m_ovNextBtn);
 
-    // Capsule 2 (left): Volume (Mute + slider; shrinks to a 40x40 circle when
-    // the slider hides on narrow widths)
-    QWidget *volCap = makeCapsule(m_ctrlBar, 2, 10);
-    auto *volLay = static_cast<QHBoxLayout *>(volCap->layout());
-
-    m_ovMuteBtn = makeIconBtn(volCap);
+    m_ovMuteBtn = makeIconBtn(m_ctrlBar);
     nt::bindTooltip(m_ovMuteBtn, "player.mute");
     connect(m_ovMuteBtn, &QPushButton::clicked, this,
             &WatchPage::onToggleMute);
-    volLay->addWidget(m_ovMuteBtn);
+    btnRow->addWidget(m_ovMuteBtn);
 
-    m_ovVolume = new OverlaySlider(Qt::Horizontal, volCap);
+    m_ovVolume = new OverlaySlider(Qt::Horizontal, m_ctrlBar);
     m_ovVolume->setObjectName(QStringLiteral("ovVolume"));
     m_ovVolume->setRange(0, m_player->volumeMax());
     m_ovVolume->setValue(int(m_player->volume()));
@@ -806,13 +784,14 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
         if (m_settings && v <= 100)
             m_settings->set(QStringLiteral("volume"), QString::number(v));
     });
-    volLay->addWidget(m_ovVolume);
-    btnRow->addWidget(volCap);
+    btnRow->addWidget(m_ovVolume);
 
-    // Capsule 3 (left): Clickable clock pill ("0:00 / 18:41")
+    // Clock: plain white text next to the volume, as in the reference. Still
+    // CLICKABLE: a tap swaps the right half between the total and the time
+    // left.
     m_ovTime = new QPushButton(m_ctrlBar);
     m_ovTime->setObjectName(QStringLiteral("ovTime"));
-    m_ovTime->setFixedHeight(40);
+    m_ovTime->setFixedHeight(36);
     m_ovTime->setCursor(Qt::PointingHandCursor);
     m_ovTime->setFocusPolicy(Qt::NoFocus);
     connect(m_ovTime, &QPushButton::clicked, this, [this]() {
@@ -825,27 +804,24 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
     // Open center over the video
     btnRow->addStretch(1);
 
-    // Capsule 4 (right): All action buttons grouped in one translucent pill
-    QWidget *actionsCap = makeCapsule(m_ctrlBar, 4, 4);
-    auto *actionsLay = static_cast<QHBoxLayout *>(actionsCap->layout());
-
-    m_ovShuffleBtn = makeIconBtn(actionsCap);
+    // Right: the action buttons, flat on the scrim
+    m_ovShuffleBtn = makeIconBtn(m_ctrlBar);
     nt::bindTooltip(m_ovShuffleBtn, "player.shuffle");
     connect(m_ovShuffleBtn, &QPushButton::clicked, this, [this]() {
         m_player->setShuffle(!m_player->shuffle());
         updateOverlayIcons();
     });
-    actionsLay->addWidget(m_ovShuffleBtn);
+    btnRow->addWidget(m_ovShuffleBtn);
 
-    m_ovRepeatBtn = makeIconBtn(actionsCap);
+    m_ovRepeatBtn = makeIconBtn(m_ctrlBar);
     nt::bindTooltip(m_ovRepeatBtn, "player.repeat");
     connect(m_ovRepeatBtn, &QPushButton::clicked, this, [this]() {
         m_player->setRepeat(!m_player->repeat());
         updateOverlayIcons();
     });
-    actionsLay->addWidget(m_ovRepeatBtn);
+    btnRow->addWidget(m_ovRepeatBtn);
 
-    m_ovSubsBtn = makeIconBtn(actionsCap);
+    m_ovSubsBtn = makeIconBtn(m_ctrlBar);
     nt::bindTooltip(m_ovSubsBtn, "player.subtitles");
     connect(m_ovSubsBtn, &QPushButton::clicked, this, [this]() {
         if (!m_subtitleOverlay)
@@ -864,27 +840,25 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
         m_subtitleOverlay->setVisible(true);
         updateOverlayIcons();
     });
-    actionsLay->addWidget(m_ovSubsBtn);
+    btnRow->addWidget(m_ovSubsBtn);
 
-    m_ovPlaylistBtn = makeIconBtn(actionsCap);
+    m_ovPlaylistBtn = makeIconBtn(m_ctrlBar);
     nt::bindTooltip(m_ovPlaylistBtn, "player.addToPlaylist");
     connect(m_ovPlaylistBtn, &QPushButton::clicked, this,
             &WatchPage::showPlaylistMenu);
-    actionsLay->addWidget(m_ovPlaylistBtn);
+    btnRow->addWidget(m_ovPlaylistBtn);
 
-    m_quality = makeIconBtn(actionsCap);
+    m_quality = makeIconBtn(m_ctrlBar);
     refreshQualityTooltip();
     connect(m_quality, &QPushButton::clicked, this,
             &WatchPage::toggleQualityMenu);
-    actionsLay->addWidget(m_quality);
+    btnRow->addWidget(m_quality);
 
-    m_ovFsBtn = makeIconBtn(actionsCap);
+    m_ovFsBtn = makeIconBtn(m_ctrlBar);
     nt::bindTooltip(m_ovFsBtn, "player.fullscreen");
     connect(m_ovFsBtn, &QPushButton::clicked, this,
             &WatchPage::toggleFullscreen);
-    actionsLay->addWidget(m_ovFsBtn);
-
-    btnRow->addWidget(actionsCap);
+    btnRow->addWidget(m_ovFsBtn);
 
     // Base icons of the row (nt::playerIcon)
     m_ovShuffleBtn->setIcon(
@@ -909,31 +883,26 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
     m_ctrlBar->hide();
 
     // Responsive logic: if the video width does not fit the full row, the
-    // volume slider is hidden first (the volume capsule shrinks to a 40x40
-    // circle around mute) and then the clock chip. Connected to OverlayHost,
-    // the widget that knows the real width.
-    gl->onWidth = [this, volLay](int w) {
+    // volume slider is hidden first (mute stays) and then the clock. Connected
+    // to OverlayHost, the widget that knows the real width.
+    gl->onWidth = [this](int w) {
         if (!m_ovVolume)
             return;
         if (w <= 0) {
-            if (m_ovVolume->isHidden()) {
+            if (m_ovVolume->isHidden())
                 m_ovVolume->setVisible(true);
-                volLay->setContentsMargins(2, 2, 10, 2);
-            }
             if (m_ovTime->isHidden())
                 m_ovTime->setVisible(true);
             return;
         }
         const bool showVol = (w >= kCtrlWithVolMinW);
         const bool showTime = (w >= kCtrlWithTimeMinW);
-        // isHidden() and NOT isVisible(): the box is hidden almost all the time,
+        // isHidden() and NOT isVisible(): the bar is hidden almost all the time,
         // and isVisible() returns false as soon as the parent is hidden, so
         // with isVisible() the guard would never be met (nothing would ever be
         // hidden) and a relayout would be forced on every resize.
-        if (m_ovVolume->isHidden() == showVol) {
+        if (m_ovVolume->isHidden() == showVol)
             m_ovVolume->setVisible(showVol);
-            volLay->setContentsMargins(2, 2, showVol ? 10 : 2, 2);
-        }
         if (m_ovTime->isHidden() == showTime)
             m_ovTime->setVisible(showTime);
     };

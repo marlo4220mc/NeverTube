@@ -4222,13 +4222,12 @@ bool MainWindow::shortsTabSelfTest()
         auto *chip = window.findChild<QPushButton *>(QStringLiteral("ovTime"));
         check(chip && chip->text().contains(QLatin1Char('/')),
               "el reloj del reproductor es un chip clicable");
-        // The bar is the floating-capsule model (YouTube 2025/2026): no
-        // enclosing box, separate translucent pills for transport, volume and
-        // actions. The three capsules have to exist; if someone puts the
-        // controls back in a single panel this count drops.
+        // The bar is FLAT (the reference): white icons and plain time text
+        // directly on the bottom scrim, with no capsules/sub-frames. If
+        // someone wraps the controls in a panel again, this catches it.
         const int caps =
             window.findChildren<QWidget *>(QStringLiteral("ovCapsule")).size();
-        check(caps == 3, "la barra del reproductor son 3 capsulas flotantes");
+        check(caps == 0, "la barra del reproductor no tiene sub-marcos");
         check(window.findChild<QWidget *>(QStringLiteral("ovSeek")) != nullptr,
               "la barra conserva el deslizador de progreso");
     }

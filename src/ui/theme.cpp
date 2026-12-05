@@ -349,13 +349,11 @@ QWidget#miniBar QPushButton#iconBtn { padding: 4px; }
 QWidget#watchBody { background-color: #0F0F0F; }
 QWidget#cardPanel { background-color: #181818; border: 1px solid @BORDER@; border-radius: 16px; }
 
-/* Player control bar: NO enclosing box. It is a full-width bottom SCRIM (a soft
-   gradient to black) with the seek slider and the floating translucent capsules
-   on top, the "floating pills" of the YouTube 2025/2026 player. The gradient
-   makes the controls legible over any frame (bright sky included) without
-   drawing a visible rectangle over the video. The capsules carry the
-   separation: rgba(20,20,20,.69) fill + a 28 % white hairline, radius 20 (= a
-   pill at the fixed 40 px height set in watch_page.cpp). */
+/* Player control bar: NO enclosing box and NO sub-frames. It is a full-width
+   bottom SCRIM (a soft gradient to black) with the seek slider, white icons and
+   plain time text directly on it, like the reference player. The gradient is
+   what makes them legible over any frame (bright sky included) without drawing
+   a rectangle over the video. */
 QWidget#playerOverlay {
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
                                 stop:0    rgba(0, 0, 0, 0),
@@ -365,45 +363,43 @@ QWidget#playerOverlay {
     border: none;
     border-radius: 0;
 }
-QWidget#ovCapsule {
-    background: rgba(20, 20, 20, 175);
-    border: 1px solid @OVERLAY_EDGE@;
-    border-radius: 20px;
-}
+/* Player row buttons: flat. No fill and no frame at rest; only on hover/press
+   a soft white veil appears, the standard affordance over video. */
 QWidget#playerOverlay QPushButton#iconBtn {
     background: transparent;
     border: none;
     border-radius: 18px;
     padding: 6px;
 }
-/* Main transport action: the same dark capsule as the rest, with the icon in
-   white (updateOverlayIcons) and a slightly stronger fill so play/pause still
-   reads as the primary control. No disc: the 2025 player stopped using the
-   solid white circle. */
+QWidget#playerOverlay QPushButton#iconBtn:hover { background: rgba(255, 255, 255, 28); }
+QWidget#playerOverlay QPushButton#iconBtn:pressed { background: rgba(255, 255, 255, 48); }
+QWidget#playerOverlay QPushButton#iconBtn:focus { background: rgba(255, 255, 255, 28); }
+/* Main transport action: same flat button with the icon in white
+   (updateOverlayIcons). No disc and no capsule, as in the reference. */
 QWidget#playerOverlay QPushButton#ovPlay {
-    background: rgba(255, 255, 255, 16);
+    background: transparent;
     border: none;
     border-radius: 18px;
     padding: 6px;
 }
-QWidget#playerOverlay QPushButton#ovPlay:hover { background: rgba(255, 255, 255, 40); }
-QWidget#playerOverlay QPushButton#ovPlay:pressed { background: rgba(255, 255, 255, 64); }
+QWidget#playerOverlay QPushButton#ovPlay:hover { background: rgba(255, 255, 255, 32); }
+QWidget#playerOverlay QPushButton#ovPlay:pressed { background: rgba(255, 255, 255, 56); }
 QWidget#playerOverlay QPushButton#ovPlay:disabled { background: transparent; }
-/* Time chip of the player row: a CLICKABLE pill (elapsed / total, or the time
-   left) that matches the #ovCapsule finish so it reads as just another
-   floating capsule. The action is a tap, so it keeps a hover lift. */
+/* Time: PLAIN white text next to the volume, as in the reference. It is still
+   clickable (a tap swaps total <-> remaining); the affordance appears only on
+   hover/press, never at rest. */
 QPushButton#ovTime {
-    background: rgba(20, 20, 20, 175);
-    border: 1px solid @OVERLAY_EDGE@;
-    border-radius: 20px;
-    padding: 0 14px;
+    background: transparent;
+    border: none;
+    border-radius: 8px;
+    padding: 0 6px;
     color: @TEXT@;
     font-size: 12px;
     font-weight: 600;
 }
-QPushButton#ovTime:hover { background: rgba(40, 40, 40, 200); }
-QPushButton#ovTime:pressed { background: rgba(60, 60, 60, 210); }
-/* In a live stream (dynamic property live) the whole chip goes in the accent. */
+QPushButton#ovTime:hover { background: rgba(255, 255, 255, 24); }
+QPushButton#ovTime:pressed { background: rgba(255, 255, 255, 40); }
+/* In a live stream (dynamic property live) the whole text goes in the accent. */
 QPushButton#ovTime[live="true"] { color: @ACCENT@; }
 /* Floating timestamp badge above the seek slider on hover */
 QLabel#seekBubble {

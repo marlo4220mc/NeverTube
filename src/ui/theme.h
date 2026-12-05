@@ -152,12 +152,11 @@ inline QString accentAlpha(int alpha255)
         .arg(alpha255);
 }
 
-// Player control bar (QWidget#playerOverlay). It is now a full-width bottom
-// gradient scrim (painting) with the floating capsules on top, so the bar uses
-// alpha and not an opaque token. Text over the scrim keeps the same measured
-// contrast: #ECECEC gives 16.2:1 on dark video, 10.1:1 on medium and 5.5:1 on
-// light, so opacity is not what has to be touched. The capsule outline is
-// overlayEdgeRgba().
+// Player control bar (QWidget#playerOverlay). It is a full-width bottom
+// gradient scrim (painting) with the flat buttons and time text directly on
+// it, so the bar uses alpha and not an opaque token. Text over the scrim keeps
+// the same measured contrast: #ECECEC gives 16.2:1 on dark video, 10.1:1 on
+// medium and 5.5:1 on light, so opacity is not what has to be touched.
 inline QString overlayBgRgba() { return QStringLiteral("rgba(15,15,15,165)"); }
 
 // Top edge of the box and outline of the track, in white at 28% (71/255).
