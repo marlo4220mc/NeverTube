@@ -57,6 +57,20 @@ struct VideoInfo
     bool isPlaylistEntry() const { return !playlistId.isEmpty(); }
 };
 
+// One section of the Home feed (browse FEwhat_to_watch). Real YouTube feeds
+// are NOT a flat list: they are N titled shelves ("Recomendados", "Subidas
+// recientes", "Juegos"…) that arrive in one response, each with its own videos.
+// The title is what Home uses to label the section (and the chip row); an
+// empty title means the layout brought no per-section header.
+struct HomeSection
+{
+    QString title;
+    // Optional second line of the header (e.g. the news topic) — kept apart
+    // from the title so the UI can render it discreetly.
+    QString subtitle;
+    QVector<VideoInfo> videos;
+};
+
 struct ChannelInfo
 {
     QString id;

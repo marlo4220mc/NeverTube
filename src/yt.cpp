@@ -120,6 +120,7 @@ Yt::Yt(QObject *parent)
     : QObject(parent)
 {
     qRegisterMetaType<QVector<VideoInfo>>("QVector<VideoInfo>");
+    qRegisterMetaType<QVector<HomeSection>>("QVector<HomeSection>");
     qRegisterMetaType<ChannelInfo>("ChannelInfo");
     qRegisterMetaType<QVector<FormatInfo>>("QVector<FormatInfo>");
     qRegisterMetaType<StreamInfo>("StreamInfo");
@@ -144,6 +145,10 @@ Yt::Yt(QObject *parent)
             &Yt::homeReady);
     connect(&m_innertube, &Innertube::homeMoreReady, this,
             &Yt::homeMoreReady);
+    connect(&m_innertube, &Innertube::homeSectionsReady, this,
+            &Yt::homeSectionsReady);
+    connect(&m_innertube, &Innertube::homeMoreSectionsReady, this,
+            &Yt::homeMoreSectionsReady);
     connect(&m_innertube, &Innertube::channelVideosReady, this,
             [this](const QString &, const QVector<VideoInfo> &videos) {
                 emit channelVideosFinished(videos);

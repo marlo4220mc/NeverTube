@@ -2875,11 +2875,15 @@ void Innertube::handleRadioWeb(const QString &videoId, bool ok,
     emit radioReady(videoId, final);
 }
 
-// Home feed limits (browse FEwhat_to_watch): up to kHomeShelfCap shelves
-// and kHomeShelfVideos videos per shelf; if there are no shelves (different
-// layout), up to kHomeShelfVideos loose videos are collected.
-constexpr int kHomeShelfCap = 3;
-constexpr int kHomeShelfVideos = 8;
+// Home feed limits (browse FEwhat_to_watch). Real responses bring one
+// sectionListRenderer with many titled shelves (VISIONOS: 5 shelves, ~70
+// compactVideoRenderer in one page), so the old "3 shelves × 8 videos" clamp
+// threw away most of the feed. Home keeps the sections whole: at most
+// kHomeSectionCap shelves, kHomeSectionVideos videos per shelf and
+// kHomeFeedVideos in total (a safety net against a runaway response).
+constexpr int kHomeSectionCap = 16;
+constexpr int kHomeSectionVideos = 40;
+constexpr int kHomeFeedVideos = 300;
 
 // Params of the channels' "Videos" tab (browse). A value verified as
 // identical on real channels; without it the browse returns the default tab
@@ -2977,16 +2981,40 @@ void Innertube::handleHome(bool ok, const QString &error,
         m_homeMoreInFlight = false;
     else
         m_homeInFlight = false;
+
+    // Emits the legacy flat list (kept for consumers that only want videos)
+    // AND the sections signal, in EVERY terminal path, so a UI listening to the
+    // sections never hangs waiting for a response that will not come.
+    auto emitResult = [this, more](const QVector<HomeSection> &sections) {
+        QVector<VideoInfo> flat;
+        QSet<QString> seen;
+        for (const HomeSection &s : sections) {
+            for (const VideoInfo &v : s.videos) {
+                if (seen.contains(v.id))
+                    continue;
+                seen.insert(v.id);
+                flat.append(v);
+            }
+        }
+        if (more) {
+            emit homeMoreReady(flat);
+            emit homeMoreSectionsReady(sections);
+        } else {
+            emit homeReady(flat);
+            emit homeSectionsReady(sections);
+        }
+    };
+
     if (!ok) {
         NT_DEBUG("E2E innertube home HTTP err: %s\n",
                  error.toUtf8().constData());
         if (more)
-            emit homeMoreReady(QVector<VideoInfo>());
+            emitResult({});
         else if (retryBrowseWithFreshVisitor(&m_homeVisitorRetried,
                                              &m_homePending))
             return;
         else
-            emit homeReady(QVector<VideoInfo>());
+            emitResult({});
         return;
     }
     QJsonObject jsonRoot;
@@ -2994,32 +3022,43 @@ void Innertube::handleHome(bool ok, const QString &error,
     if (!jsonOk) {
         NT_DEBUG("E2E innertube home json fail size=%d\n", body.size());
         if (more)
-            emit homeMoreReady(QVector<VideoInfo>());
+            emitResult({});
         else if (retryBrowseWithFreshVisitor(&m_homeVisitorRetried,
                                              &m_homePending))
             return;
         else
-            emit homeReady(QVector<VideoInfo>());
+            emitResult({});
         return;
     }
     QString continuation;
-    // The Shorts (the vertical ones) are left out of the shelves.
-    const QVector<VideoInfo> videos =
-        reels::withoutShorts(parseHomeBrowse(jsonRoot, &continuation));
+    QVector<HomeSection> sections = parseHomeBrowse(jsonRoot, &continuation);
+    // The Shorts (the vertical ones) are left out of each shelf; the shelves
+    // left empty after removing them are dropped.
+    for (HomeSection &s : sections)
+        s.videos = reels::withoutShorts(s.videos);
+    QVector<HomeSection> kept;
+    for (const HomeSection &s : std::as_const(sections))
+        if (!s.videos.isEmpty())
+            kept.append(s);
+    sections = kept;
     m_homeContinuation = continuation;
-    NT_DEBUG("E2E innertube home ok videos=%d cont=%s\n", videos.size(),
+    int count = 0;
+    for (const HomeSection &s : std::as_const(sections))
+        count += static_cast<int>(s.videos.size());
+    NT_DEBUG("E2E innertube home ok sections=%d videos=%d cont=%s\n",
+             static_cast<int>(sections.size()), count,
              continuation.isEmpty() ? "no" : "si");
     if (more) {
-        emit homeMoreReady(videos);
+        emitResult(sections);
         return;
     }
     // Valid response but with no videos (e.g. 200 with challenge/error):
     // retry once with fresh visitorData before hiding the section.
-    if (videos.isEmpty()
+    if (sections.isEmpty()
         && retryBrowseWithFreshVisitor(&m_homeVisitorRetried,
                                        &m_homePending))
         return;
-    emit homeReady(videos);
+    emitResult(sections);
 }
 
 void Innertube::fetchChannelVideos(const QString &channelId)
@@ -5639,12 +5678,15 @@ QVector<VideoInfo> Innertube::collectVideoRenderers(const QJsonObject &root,
 
 // Home feed (FEwhat_to_watch) with the layout verified in PROOF 1 with
 // VISIONOS: singleColumnBrowseResultsRenderer → tabs → tabRenderer → content →
-// sectionListRenderer → contents[] → shelfRenderer → content →
+// sectionListRenderer → contents[] → shelfRenderer (title + content) →
 // verticalListRenderer → items[] → compactVideoRenderer / videoRenderer.
-QVector<VideoInfo> Innertube::parseHomeBrowse(const QJsonObject &root,
-                                              QString *continuation) const
+// Each shelf is kept as a HomeSection (title/subtitle + its videos) so the UI
+// can show the real section names and a "Para ti" grid, instead of flattening
+// everything into one anonymous list.
+QVector<HomeSection> Innertube::parseHomeBrowse(const QJsonObject &root,
+                                                QString *continuation) const
 {
-    QVector<VideoInfo> out;
+    QVector<HomeSection> sections;
     if (continuation)
         continuation->clear();
 
@@ -5685,19 +5727,19 @@ QVector<VideoInfo> Innertube::parseHomeBrowse(const QJsonObject &root,
     for (auto it = root.begin(); it != root.end(); ++it)
         grabCont(it.value());
 
-    // Collects video renderers inside a section (subtree). Respects the
-    // per-shelf and total limits.
-    int shelves = 0;
-    int shelfVideos = 0;
-    std::function<void(const QJsonValue &)> collect =
-        [&](const QJsonValue &val) {
-            if (out.size() >= kHomeShelfCap * kHomeShelfVideos
-                || shelfVideos >= kHomeShelfVideos)
+    // Collects the videos of ONE section subtree, in response order, without
+    // duplicating ids and respecting the global feed cap. Returns how many were
+    // added to `total` through the reference.
+    int total = 0;
+    auto collectVideos = [&](const QJsonValue &subtree) {
+        HomeSection sec;
+        std::function<void(const QJsonValue &)> walk = [&](const QJsonValue &val) {
+            if (sec.videos.size() >= kHomeSectionVideos
+                || total >= kHomeFeedVideos)
                 return;
             if (val.isArray()) {
-                const QJsonArray arr = val.toArray();
-                for (const QJsonValue &e : arr)
-                    collect(e);
+                for (const QJsonValue &e : val.toArray())
+                    walk(e);
                 return;
             }
             if (!val.isObject())
@@ -5706,16 +5748,31 @@ QVector<VideoInfo> Innertube::parseHomeBrowse(const QJsonObject &root,
             if (o.contains(QStringLiteral("compactVideoRenderer"))
                 || o.contains(QStringLiteral("videoRenderer"))) {
                 const VideoInfo v = videoFromHomeRenderer(o);
-                if (!v.id.isEmpty() && shelfVideos < kHomeShelfVideos
-                    && out.size() < kHomeShelfCap * kHomeShelfVideos)
-                    out.append(v);
-                ++shelfVideos;
+                if (!v.id.isEmpty()) {
+                    bool seen = false;
+                    for (const VideoInfo &d : std::as_const(sec.videos)) {
+                        if (d.id == v.id) {
+                            seen = true;
+                            break;
+                        }
+                    }
+                    if (!seen) {
+                        sec.videos.append(v);
+                        ++total;
+                    }
+                }
                 return;
             }
             for (auto it = o.begin(); it != o.end(); ++it)
-                collect(it.value());
+                walk(it.value());
         };
+        walk(subtree);
+        return sec.videos;
+    };
 
+    // Locates the section list: the verified single-column layout first, and
+    // any sectionListRenderer as a fallback.
+    QJsonArray sectionArr;
     const QJsonObject contents = root.value(QStringLiteral("contents")).toObject();
     const QJsonObject sc = contents
         .value(QStringLiteral("singleColumnBrowseResultsRenderer")).toObject();
@@ -5724,44 +5781,102 @@ QVector<VideoInfo> Innertube::parseHomeBrowse(const QJsonObject &root,
         const QJsonObject content = tabs.first().toObject()
             .value(QStringLiteral("tabRenderer")).toObject()
             .value(QStringLiteral("content")).toObject();
-        const QJsonArray sections = content
+        sectionArr = content
             .value(QStringLiteral("sectionListRenderer")).toObject()
             .value(QStringLiteral("contents")).toArray();
-        for (const QJsonValue &sec : sections) {
-            if (out.size() >= kHomeShelfCap * kHomeShelfVideos)
+    }
+    if (sectionArr.isEmpty()) {
+        std::function<void(const QJsonValue &)> findSl;
+        findSl = [&](const QJsonValue &val) {
+            if (!sectionArr.isEmpty())
+                return;
+            if (val.isArray()) {
+                for (const QJsonValue &e : val.toArray())
+                    findSl(e);
+                return;
+            }
+            if (!val.isObject())
+                return;
+            const QJsonObject o = val.toObject();
+            const QJsonArray cs =
+                o.value(QStringLiteral("sectionListRenderer")).toObject()
+                    .value(QStringLiteral("contents")).toArray();
+            if (!cs.isEmpty()) {
+                sectionArr = cs;
+                return;
+            }
+            for (auto it = o.begin(); it != o.end(); ++it)
+                findSl(it.value());
+        };
+        findSl(QJsonValue(root));
+    }
+
+    // Reads the videos of a shelf/section entry and appends it as a section
+    // when it has content. `titleVal`/`subtitleVal` come from the caller so
+    // each shape (shelf with a header, rich section, bare grid) can point to
+    // its own header node.
+    auto pushSection = [&](const QJsonValue &titleVal, const QJsonValue &subtitleVal,
+                           const QJsonValue &videosVal) {
+        if (sections.size() >= kHomeSectionCap || total >= kHomeFeedVideos)
+            return;
+        HomeSection sec;
+        sec.title = homeTextOf(titleVal);
+        sec.subtitle = homeTextOf(subtitleVal);
+        sec.videos = collectVideos(videosVal);
+        if (!sec.videos.isEmpty())
+            sections.append(sec);
+    };
+
+    if (!sectionArr.isEmpty()) {
+        for (const QJsonValue &secVal : sectionArr) {
+            if (sections.size() >= kHomeSectionCap || total >= kHomeFeedVideos)
                 break;
-            const QJsonObject shelf = sec.toObject()
-                .value(QStringLiteral("shelfRenderer")).toObject();
-            if (shelf.isEmpty())
-                continue;
-            if (shelves >= kHomeShelfCap)
-                break;
-            ++shelves;
-            shelfVideos = 0;
-            collect(shelf.value(QStringLiteral("content")));
+            const QJsonObject sec = secVal.toObject();
+            if (sec.contains(QStringLiteral("shelfRenderer"))) {
+                const QJsonObject sh =
+                    sec.value(QStringLiteral("shelfRenderer")).toObject();
+                pushSection(sh.value(QStringLiteral("title")),
+                            sh.value(QStringLiteral("subtitle")),
+                            sh.value(QStringLiteral("content")));
+            } else if (sec.contains(QStringLiteral("richSectionRenderer"))) {
+                const QJsonObject rs =
+                    sec.value(QStringLiteral("richSectionRenderer")).toObject();
+                const QJsonObject inner =
+                    rs.value(QStringLiteral("content")).toObject();
+                const QJsonObject rg =
+                    inner.value(QStringLiteral("richGridRenderer")).toObject();
+                if (!rg.isEmpty()) {
+                    pushSection(rs.value(QStringLiteral("header")),
+                                QJsonValue(),
+                                rg.value(QStringLiteral("contents")));
+                } else {
+                    pushSection(rs.value(QStringLiteral("header")), QJsonValue(),
+                                inner);
+                }
+            } else if (sec.contains(QStringLiteral("itemSectionRenderer"))) {
+                const QJsonObject is =
+                    sec.value(QStringLiteral("itemSectionRenderer")).toObject();
+                pushSection(is.value(QStringLiteral("header")), QJsonValue(),
+                            is.value(QStringLiteral("contents")));
+            } else if (sec.contains(QStringLiteral("richGridRenderer"))) {
+                pushSection(QJsonValue(), QJsonValue(),
+                            sec.value(QStringLiteral("richGridRenderer"))
+                                .toObject().value(QStringLiteral("contents")));
+            }
         }
     }
 
-    // Different layout (e.g. richGrid): collect up to kHomeShelfVideos
-    // straight from the root tree as if it were a single "shelf".
-    if (out.isEmpty()) {
-        shelfVideos = 0;
-        collect(QJsonValue(root));
+    // Different layout (e.g. a bare rich grid with no section list): keep it as
+    // a single untitled section ("Para ti").
+    if (sections.isEmpty()) {
+        const QJsonObject rg = contents
+            .value(QStringLiteral("richGridRenderer")).toObject();
+        const QJsonValue gridRoot = rg.isEmpty()
+            ? QJsonValue(root)
+            : rg.value(QStringLiteral("contents"));
+        pushSection(QJsonValue(), QJsonValue(), gridRoot);
     }
-    // Dedupe by id (the same video can repeat across shelves).
-    QVector<VideoInfo> unique;
-    for (const VideoInfo &v : std::as_const(out)) {
-        bool seen = false;
-        for (const VideoInfo &d : std::as_const(unique)) {
-            if (d.id == v.id) {
-                seen = true;
-                break;
-            }
-        }
-        if (!seen)
-            unique.append(v);
-    }
-    return unique;
+    return sections;
 }
 
 // ---------------------------------------------------------------------------

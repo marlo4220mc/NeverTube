@@ -352,6 +352,13 @@ signals:
     // available).
     void homeReady(const QVector<VideoInfo> &videos);
     void homeMoreReady(const QVector<VideoInfo> &videos);
+    // Same Home feed, but preserving the real sections: each titled shelf with
+    // its own videos. The UI uses the titles for the chip row and renders the
+    // videos section by section. `homeSectionsReady` is the first page;
+    // `homeMoreSectionsReady` is an appended continuation (same sections,
+    // grouped the way the response delivered them).
+    void homeSectionsReady(const QVector<HomeSection> &sections);
+    void homeMoreSectionsReady(const QVector<HomeSection> &sections);
     // Videos of a channel (browse "Vídeos" tab). Empty = no results.
     void channelVideosReady(const QString &channelId,
                             const QVector<VideoInfo> &videos);
@@ -518,12 +525,14 @@ private:
                          QString *continuation) const;
     // Parser of the Home feed (FEwhat_to_watch): walks the verified layout
     // singleColumnBrowseResultsRenderer → sectionListRenderer →
-    // shelfRenderer → verticalListRenderer → compactVideoRenderer, limiting to
-    // kHomeShelfCap shelves × kHomeShelfVideos videos. If no shelves are
-    // found (different layout), it collects up to kHomeShelfVideos. Leaves the
-    // first continuation token (if any) in *continuation.
-    QVector<VideoInfo> parseHomeBrowse(const QJsonObject &root,
-                                       QString *continuation) const;
+    // shelfRenderer → verticalListRenderer → compactVideoRenderer, keeping the
+    // real sections (title + videos) instead of flattening them. If no shelves
+    // are found (different layout, e.g. a rich grid) it returns a single
+    // untitled section. Leaves the first continuation token (if any) in
+    // *continuation. Limits: at most kHomeSectionCap sections, kHomeSectionVideos
+    // per section and kHomeFeedVideos in total.
+    QVector<HomeSection> parseHomeBrowse(const QJsonObject &root,
+                                         QString *continuation) const;
     // /search page: compactVideoRenderer of the sectionListRenderer +
     // first continuation token. Limited to maxCount.
     QVector<VideoInfo> parseSearchBrowse(const QJsonObject &root, int maxCount,

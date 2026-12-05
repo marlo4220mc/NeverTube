@@ -259,6 +259,8 @@ signals:
     void commentsFailed(const QString &videoId);
     void homeReady(const QVector<VideoInfo> &videos);
     void homeMoreReady(const QVector<VideoInfo> &videos);
+    void homeSectionsReady(const QVector<HomeSection> &sections);
+    void homeMoreSectionsReady(const QVector<HomeSection> &sections);
 
 private:
     void resolveViaInnertube(const QString &videoId, int maxHeight,
