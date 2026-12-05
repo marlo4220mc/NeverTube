@@ -67,6 +67,26 @@ inline QString tooltipRule()
 inline const QColor kMetaText(0x9A, 0xA2, 0xAD);
 inline const QColor kTextSoft(0xC8, 0xC8, 0xC8);
 
+// TYPOGRAPHIC SCALE (roles of the redesign). Sizes are in px and go to the QSS
+// through placeholders (@FS_*@), the same as the colors, so the scale has a
+// single source and cannot drift rule by rule:
+//
+//   Display   28 px / 700   hero of a screen (empty states, onboarding)
+//   Title     22 px / 600   H1 of a page (#pageTitle, #pageHeading, #watchTitle)
+//   Title-sm  16 px / 600   section titles (#sectionTitle) and card titles
+//   Body      15 px / 400   long text (description, empty-state body)
+//   Label     13 px / 500   metadata line (channel · views · date)
+//   Caption   12 px / 400   chips, notes and brief metadata
+//
+// The weights live in the QSS (they are not part of the placeholder) because a
+// couple of rules raise them by one step for a concrete role.
+inline constexpr int kFsDisplay = 28;
+inline constexpr int kFsTitle = 22;
+inline constexpr int kFsTitleSm = 16;
+inline constexpr int kFsBody = 15;
+inline constexpr int kFsLabel = 13;
+inline constexpr int kFsCaption = 12;
+
 // App accent (by default the icon's red: measured on the new icon's play
 // button it comes out #FA011B; the accent is aligned to the brand). It is not
 // const: it is changed live from Settings (accent color). Every widget that

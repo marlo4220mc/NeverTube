@@ -116,7 +116,10 @@ HomePage::HomePage(Yt *yt, SubscriptionsRepo *subs, HistoryRepo *history,
 
     auto *topRow = new QHBoxLayout;
     auto *title = new QLabel(this);
-    title->setObjectName(QStringLiteral("sectionTitle"));
+    // The Home H1 uses the Title role (#pageTitle, 22/600), one step above the
+    // section titles (#sectionTitle, 16/600) that head "Continuar viendo",
+    // "Descubre" and the rest.
+    title->setObjectName(QStringLiteral("pageTitle"));
     nt::bindText(title, "home.title");
     auto *refresh = new QPushButton(this);
     refresh->setObjectName(QStringLiteral("ghost"));

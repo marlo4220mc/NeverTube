@@ -137,11 +137,11 @@ QToolButton#navBtn:pressed { background: @ACCENT_A10@; color: @ACCENT_HOVER@; }
 QToolButton#navBtn:disabled { color: @DISABLED@; }
 
 QLabel { background: transparent; }
-QLabel#sectionTitle { font-size: 16px; font-weight: 600; color: #ECECEC; }
-/* Video title on the Player page: one point larger than the section
-   titles (it is the page's H1). */
-QLabel#watchTitle { font-size: 17px; font-weight: 600; color: @TEXT@; }
-QLabel#sectionSub { font-size: 12px; color: #8F8F8F; }
+QLabel#sectionTitle { font-size: @FS_TITLE_SM@px; font-weight: 600; color: #ECECEC; }
+/* Video title on the Player page: it is the H1 of the page, so it takes the
+   Title role (22/600). */
+QLabel#watchTitle { font-size: @FS_TITLE@px; font-weight: 600; color: @TEXT@; }
+QLabel#sectionSub { font-size: @FS_CAPTION@px; color: #8F8F8F; }
 /* Empty state of a Library section: box with a dashed border and the
    text centered, instead of a lone line of gray text. */
 QLabel#emptyState {
@@ -406,8 +406,8 @@ QLabel#ovError {
     font-size: 14px; padding: 16px;
 }
 /* Info column: metadata and description. */
-QLabel#watchMeta { color: @METATEXT@; font-size: 12px; }
-QLabel#watchDesc { color: @METATEXT@; font-size: 12px; background: transparent; }
+QLabel#watchMeta { color: @METATEXT@; font-size: @FS_LABEL@px; }
+QLabel#watchDesc { color: @METATEXT@; font-size: @FS_BODY@px; background: transparent; }
 /* Player description card: groups the text, which is shown
    COMPLETE (no collapse and no "…more"). */
 QFrame#watchDescCard {
@@ -417,8 +417,8 @@ QFrame#watchDescCard {
 QFrame#commentsCard {
     background: #181818; border: 1px solid @BORDER@; border-radius: 16px;
 }
-QLabel#commentsTitle { color: @TEXT@; font-size: 14px; font-weight: 600; }
-QLabel#commentsCount { color: @METATEXT@; font-size: 12px; }
+QLabel#commentsTitle { color: @TEXT@; font-size: @FS_TITLE_SM@px; font-weight: 600; }
+QLabel#commentsCount { color: @METATEXT@; font-size: @FS_LABEL@px; }
 QPushButton#commentsSort {
     background: transparent; border: 1px solid @BORDER@; border-radius: 6px;
     padding: 3px 10px; color: @METATEXT@; font-size: 12px;
@@ -672,15 +672,15 @@ QWidget#suggestRows { background: transparent; }
                            Settings section ("INTERFAZ", "DATOS"...)
    And the settings rows: label on the left with a minimum width so that
    all the menus fit, value on the right. */
-QLabel#pageHeading { font-size: 18px; font-weight: 700; }
+QLabel#pageHeading { font-size: @FS_TITLE@px; font-weight: 600; }
 QLabel#settingsSectionTitle {
     font-size: 11px; font-weight: 600; color: @MUTED@;
     letter-spacing: 0.5px;
 }
 QLabel#settingsRowLabel { color: @TEXT@; min-width: 200px; }
 QLabel#settingsRowValue { color: @MUTED@; }
-QLabel#settingsNote { font-size: 10px; color: @MUTED@; }
-QLabel#settingsVersion { font-size: 12px; color: @TEXT@; }
+QLabel#settingsNote { font-size: @FS_CAPTION@px; color: @MUTED@; }
+QLabel#settingsVersion { font-size: @FS_CAPTION@px; color: @TEXT@; }
 /* Card that groups the rows of a Settings section: it replaces the flat
    list of separate rows split by hairlines. */
 QFrame#settingsCard {
@@ -752,8 +752,8 @@ QLabel#channelRowTitle { color: @TEXT@; background: transparent; }
 QLabel#channelRowMeta  { color: @MUTED@; background: transparent; }
 
 /* Placeholder and page titles */
-QLabel#pageTitle { font-size: 18px; font-weight: 700; }
-QLabel#placeholderHint { color: @MUTED@; font-size: 14px; padding: 40px; }
+QLabel#pageTitle { font-size: @FS_TITLE@px; font-weight: 600; }
+QLabel#placeholderHint { color: @MUTED@; font-size: @FS_BODY@px; padding: 40px; }
 /* NOTE: a QLabel#sectionTitle does NOT go here. It was here (22px/700, part of
    the migration to global QSS) and since it comes AFTER the line 93 rule it WON
    by order, raising the section titles of ALL pages from 16 to 22 px
@@ -774,9 +774,9 @@ QLabel#placeholderHint { color: @MUTED@; font-size: 14px; padding: 40px; }
 QFrame#channelCard {
     background: #181818; border: 1px solid @BORDER@; border-radius: 12px;
 }
-/* Channel name: it is the H1 of the page, one point above the 18 px of
-   #pageHeading because it is the datum you enter into. */
-QLabel#channelName { font-size: 19px; font-weight: 700; color: @TEXT@; background: transparent; }
+/* Channel name: it is the H1 of the page, so it uses the same Title role
+   (22/600) as #pageHeading. */
+QLabel#channelName { font-size: @FS_TITLE@px; font-weight: 600; color: @TEXT@; background: transparent; }
 QLabel#channelMeta { color: @METATEXT@; font-size: 12px; background: transparent; }
 QLabel#channelDesc { color: @METATEXT@; font-size: 12px; background: transparent; }
 /* Card avatar (80x80, radius 40). The real circle is made by
@@ -816,11 +816,11 @@ QPushButton#accentChip:pressed { background: @ACCENT_PRESSED@; }
 
 /* Home empty state (goes over a popupDialog) */
 QLabel#emptyStateTitle {
-    color: @TEXT@; font-size: 15px; font-weight: 700;
+    color: @TEXT@; font-size: @FS_TITLE_SM@px; font-weight: 600;
     border: none; background: transparent;
 }
 QLabel#emptyStateBody {
-    color: @METATEXT@; font-size: 12px;
+    color: @METATEXT@; font-size: @FS_BODY@px;
     border: none; background: transparent;
 }
 
@@ -900,7 +900,13 @@ QWidget#playerArea { background-color: #000000; }
               .replace(QStringLiteral("@METATEXT@"), kMetaText.name())
               .replace(QStringLiteral("@TEXTSOFT@"), kTextSoft.name())
               .replace(QStringLiteral("@OVERLAY_BG@"), overlayBgRgba())
-              .replace(QStringLiteral("@OVERLAY_EDGE@"), overlayEdgeRgba());
+              .replace(QStringLiteral("@OVERLAY_EDGE@"), overlayEdgeRgba())
+              .replace(QStringLiteral("@FS_DISPLAY@"), QString::number(kFsDisplay))
+              .replace(QStringLiteral("@FS_TITLE@"), QString::number(kFsTitle))
+              .replace(QStringLiteral("@FS_TITLE_SM@"), QString::number(kFsTitleSm))
+              .replace(QStringLiteral("@FS_BODY@"), QString::number(kFsBody))
+              .replace(QStringLiteral("@FS_LABEL@"), QString::number(kFsLabel))
+              .replace(QStringLiteral("@FS_CAPTION@"), QString::number(kFsCaption));
 }
 
 bool themeSelfTest()
@@ -913,6 +919,11 @@ bool themeSelfTest()
     };
 
     QString qss = styleSheet();
+    // The typographic placeholders must all be substituted: a typo in a name
+    // would leave "@FS_TITLE@" in the sheet and Qt would drop the whole
+    // declaration, silently falling back to the default size.
+    chk(!qss.contains(QStringLiteral("@FS_")),
+        "los placeholders de la escala tipografica se sustituyen");
     // Comments stripped: a /* ... */ can contain braces or selector
     // names and would pollute the count.
     while (true) {
@@ -964,6 +975,29 @@ bool themeSelfTest()
                      qPrintable(r));
     chk(repetidos.isEmpty(),
         "ningun selector se declara dos veces (el ultimo gana y no avisa)");
+
+    // The roles of the typographic scale land on the concrete rules. If someone
+    // hardcodes a size back into one of them the scale drifts with no warning.
+    {
+        const auto bodyOf = [&cuerpos](const QString &sel) -> QString {
+            for (const auto &pr : cuerpos)
+                if (pr.first == sel)
+                    return pr.second;
+            return QString();
+        };
+        chk(bodyOf(QStringLiteral("QLabel#sectionTitle"))
+                .contains(QStringLiteral("font-size: 16px")),
+            "#sectionTitle usa el rol Title-sm (16 px)");
+        chk(bodyOf(QStringLiteral("QLabel#watchTitle"))
+                .contains(QStringLiteral("font-size: 22px")),
+            "#watchTitle usa el rol Title (22 px)");
+        chk(bodyOf(QStringLiteral("QLabel#watchDesc"))
+                .contains(QStringLiteral("font-size: 15px")),
+            "#watchDesc usa el rol Body (15 px)");
+        chk(bodyOf(QStringLiteral("QLabel#watchMeta"))
+                .contains(QStringLiteral("font-size: 13px")),
+            "#watchMeta usa el rol Label (13 px)");
+    }
 
     // Guard for the concrete regression: #sectionTitle is 16 px by design (the
     // comment in settings_page.cpp says so) and may only be declared once.
