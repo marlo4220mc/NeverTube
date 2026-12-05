@@ -143,7 +143,7 @@ public:
                   .arg(key, state, nt::accentSuffix())
             : QStringLiteral(":/nav/%1_%2.png").arg(key, state);
         setIcon(QIcon(path));
-        setIconSize(QSize(26, 26));
+        setIconSize(QSize(24, 24));
     }
 
 protected:
@@ -571,9 +571,21 @@ MainWindow::MainWindow(QWidget *parent)
     }
 
     auto *central = new QWidget(this);
-    auto *root = new QVBoxLayout(central);
+    // The root is now a ROW: the navigation RAIL on the left and the content
+    // column (pages + mini player) on the right. Before it was a column with a
+    // bottom bar; the rail is the desktop navigation of the redesign (YouTube
+    // web 2025: 72 px with the icon above the label, full height, so the pages
+    // keep the whole width below). The mini player stays inside the content
+    // column so its progress bar keeps touching the window's bottom edge and
+    // does not run under the rail.
+    auto *root = new QHBoxLayout(central);
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
+
+    auto *content = new QWidget(central);
+    auto *contentLay = new QVBoxLayout(content);
+    contentLay->setContentsMargins(0, 0, 0, 0);
+    contentLay->setSpacing(0);
 
     m_pages = new QStackedWidget(central);
     m_home = new HomePage(m_yt, &m_subs, &m_history, &m_discoverRadios,
@@ -1098,11 +1110,12 @@ MainWindow::MainWindow(QWidget *parent)
                 });
     }
 
-    root->addWidget(m_pages, 1);
+    contentLay->addWidget(m_pages, 1);
     setupMiniBar();
-    root->addWidget(m_miniBar);
+    contentLay->addWidget(m_miniBar);
     setupNav();
     root->addWidget(m_nav);
+    root->addWidget(content, 1);
 
     setCentralWidget(central);
     setStyleSheet(nt::styleSheet());
@@ -2146,19 +2159,17 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 void MainWindow::setupNav()
 {
     m_nav = new QWidget(this);
-    m_nav->setObjectName(QStringLiteral("navBottom"));
-    // Height of the bar. It is the LAST widget of the root layout, so it stays
-    // stuck to the window's bottom edge no matter its height (trimming it here
-    // does NOT separate it from the edge). Each button is a FIXED 104x52
-    // capsule (not Expanding): the icon 26 + gap + 11px text line content
-    // needs ~46 and with the QSS 3px vertical padding (theme.cpp,
-    // QToolButton#navBtn) 52 fits in 60. Lowering the height more clips the
-    // text or the icon, it does not shrink them.
-    m_nav->setFixedHeight(60);
+    m_nav->setObjectName(QStringLiteral("navRail"));
 
-    auto *lay = new QHBoxLayout(m_nav);
-    lay->setContentsMargins(0, 0, 0, 0);
-    lay->setSpacing(6);            // gap between capsules
+    // Vertical rail. Each button is a compact 64x52 block (24 px icon above a
+    // 10 px label) aligned to the centre of the 72 px rail; the group is
+    // top-aligned and the stretch at the end pushes nothing below it. Unlike
+    // the old bottom bar (6 fixed 104x52 capsules centred in a 60 px strip),
+    // the rail is full height and does not steal width from the video pages
+    // in a disruptive way: it is the desktop navigation of YouTube web.
+    auto *lay = new QVBoxLayout(m_nav);
+    lay->setContentsMargins(4, 8, 4, 8);
+    lay->setSpacing(4);
 
     auto *group = new QButtonGroup(m_nav);
     group->setExclusive(true);
@@ -2168,23 +2179,20 @@ void MainWindow::setupNav()
         b->setObjectName(QStringLiteral("navBtn"));
         b->setCheckable(true);
         b->setProperty("navKey", key);
-        // The label is BOUND (not set): the bottom bar is static chrome, so on
-        // a language change the text follows without rebuilding the bar. The
+        // The label is BOUND (not set): the rail is static chrome, so on
+        // a language change the text follows without rebuilding it. The
         // binding is applied at the call site so the key is a visible literal.
         b->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
-        // Compact capsule: fixed width, not 1/4 of the window. With Expanding
-        // the active tab's fill measured 474 px in an 1896 window and read as
-        // a band, not as a position indicator.
-        b->setFixedSize(104, 52);
-        b->setIconSize(QSize(26, 26));
+        // A rail block, not a pill: fixed width so the icon column stays
+        // straight and the label does not wrap.
+        b->setFixedSize(64, 52);
+        b->setIconSize(QSize(24, 24));
         b->updateIcon();
         group->addButton(b, index);
-        lay->addWidget(b);
+        lay->addWidget(b, 0, Qt::AlignHCenter);
         m_navButtons.append(b);
         return b;
     };
-    // The group goes CENTERED: a stretch on each side.
-    lay->addStretch(1);
     {
         QToolButton *b0 = addBtn(QStringLiteral("home"), 0);
         nt::bindText(b0, "nav.home");
@@ -2199,6 +2207,7 @@ void MainWindow::setupNav()
         QToolButton *b5 = addBtn(QStringLiteral("settings"), 5);
         nt::bindText(b5, "nav.settings");
     }
+    // Top-aligned group: the stretch swallows the rest of the column.
     lay->addStretch(1);
 
     connect(group, QOverload<int>::of(&QButtonGroup::idClicked), this,
@@ -4090,11 +4099,34 @@ bool MainWindow::shortsTabSelfTest()
     for (QToolButton *b : window.m_navButtons)
         actualKeys << b->property("navKey").toString();
     check(actualKeys == expectedKeys,
-          "barra inferior tiene 6 botones con Shorts tras Buscar");
+          "el rail tiene 6 botones con Shorts tras Buscar");
     check(window.m_navButtons.size() == 6
               && !window.m_navButtons[2]->text().isEmpty()
               && !window.m_navButtons[2]->icon().isNull(),
           "boton Shorts tiene texto e icono");
+
+    // 2b. Rail geometry: the navigation is a VERTICAL rail on the left (the
+    // redesign), not the old bottom bar. The shell change is visual, so the
+    // only way to regression-test it offline is the geometry: narrow column,
+    // full height, buttons stacked downwards from the top, aligned left.
+    {
+        check(window.m_nav->objectName() == QLatin1String("navRail"),
+              "la navegacion es un rail (objectName navRail)");
+        check(window.m_nav->isVisible() && window.m_nav->width() <= 90,
+              "el rail es una columna estrecha (<=90 px)");
+        check(window.m_nav->height() > window.m_nav->width(),
+              "el rail es mas alto que ancho (vertical)");
+        check(window.m_navButtons.first()->x() < 40,
+              "el primer boton del rail esta alineado a la izquierda");
+        bool stacked = true;
+        for (int i = 1; i < window.m_navButtons.size(); ++i) {
+            const QRect a = window.m_navButtons[i - 1]->geometry();
+            const QRect b = window.m_navButtons[i]->geometry();
+            if (b.top() <= a.top() + a.height() - 1)
+                stacked = false;
+        }
+        check(stacked, "los 6 botones del rail van apilados en vertical");
+    }
 
     window.openLibrary();
     check(window.m_pages->currentIndex() == 4

@@ -89,28 +89,28 @@ QToolTip {
 /* (No rules for shellPanel/contentHost: no setObjectName in the code used
    them, they were leftovers of the reverted split layout. Verified by grep.) */
 
-QWidget#navBottom {
+QWidget#navRail {
     background-color: #101010;
-    /* Top hairline: separates the bar from the content (and from the mini
-       player, which already has its own) without adding a widget. */
-    border-top: 1px solid @BORDER@;
+    /* Right hairline: separates the rail from the content (and from the mini
+       player, which already has its own) without adding a widget. It replaces
+       the old border-top of the bottom bar. */
+    border-right: 1px solid @BORDER@;
 }
 
-/* Bottom navigation bar buttons. The icons (PNG) are handled by NavButton
-   per state; here only text and background are colored. The accent
-   (NeverTube red by default) appears only in active or interaction
-   states. */
+/* Navigation RAIL buttons. The icons (PNG) are handled by NavButton per
+   state; here only text, background and the block shape are colored. The
+   accent (NeverTube red by default) appears only in active or interaction
+   states, like the old bottom bar. */
 QToolButton#navBtn {
     background: transparent;
     border: none;
-    border-radius: 12px;
-    /* Each button is a 104x52 capsule (mainwindow.cpp setupNav) and the
-       content icon 26 + gap + 11px text line needs ~46: with 3px
-       above and below 52 fits. Lowering the height clips the text or the
-       icon, it does not shrink them. */
-    padding: 3px 0;
+    /* Block of the rail (64x52, mainwindow.cpp setupNav): icon 24 above a
+       10 px label. Radius 10 is the standard container step; the active fill
+       reads as a rounded block, not as a band (it is a fixed 64 wide). */
+    border-radius: 10px;
+    padding: 4px 0;
     color: #8F8F8F;
-    font-size: 11px;
+    font-size: 10px;
 }
 QToolButton#navBtn:hover { background: @HOVER@; color: #ECECEC; }
 /* IMPORTANT ORDER: :checked comes AFTER :focus. They have the same
