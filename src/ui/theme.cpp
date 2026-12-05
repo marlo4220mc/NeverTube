@@ -146,7 +146,7 @@ QLabel#sectionSub { font-size: 12px; color: #8F8F8F; }
    text centered, instead of a lone line of gray text. */
 QLabel#emptyState {
     color: @METATEXT@; font-size: 13px;
-    background: #181818; border: 1px dashed @BORDER@; border-radius: 10px;
+    background: #181818; border: 1px dashed @BORDER@; border-radius: 12px;
     padding: 18px;
 }
 
@@ -203,7 +203,7 @@ QPushButton#iconBtn:disabled { color: @DISABLED@; }
 QLineEdit, QComboBox {
     background-color: #1F1F1F;
     border: 1px solid @BORDER@;
-    border-radius: 10px;
+    border-radius: 18px;
     padding: 8px 12px;
     /* Selecting text in the search field goes in the app's gray, like the rest
        of the app, not in the accent: in red it looked like an error. It is the
@@ -347,7 +347,7 @@ QWidget#miniBar[hover="true"] { background-color: #141414; }
    (padding 4 instead of 6), because the mini is a compact surface. */
 QWidget#miniBar QPushButton#iconBtn { padding: 4px; }
 QWidget#watchBody { background-color: #0F0F0F; }
-QWidget#cardPanel { background-color: #181818; border: 1px solid @BORDER@; border-radius: 10px; }
+QWidget#cardPanel { background-color: #181818; border: 1px solid @BORDER@; border-radius: 16px; }
 
 /* Player controls box. The 12 px separator that makes it float is not from
    QSS but from the layout (gl1 in watch_page.cpp); here only the borders go.
@@ -413,11 +413,11 @@ QLabel#watchDesc { color: @METATEXT@; font-size: 12px; background: transparent; 
 /* Player description card: groups the text, which is shown
    COMPLETE (no collapse and no "…more"). */
 QFrame#watchDescCard {
-    background: #181818; border: 1px solid @BORDER@; border-radius: 10px;
+    background: #181818; border: 1px solid @BORDER@; border-radius: 16px;
 }
 /* Comments card (anonymous read). Same "box" language as the description. */
 QFrame#commentsCard {
-    background: #181818; border: 1px solid @BORDER@; border-radius: 10px;
+    background: #181818; border: 1px solid @BORDER@; border-radius: 16px;
 }
 QLabel#commentsTitle { color: @TEXT@; font-size: 14px; font-weight: 600; }
 QLabel#commentsCount { color: @METATEXT@; font-size: 12px; }
@@ -686,7 +686,7 @@ QLabel#settingsVersion { font-size: 12px; color: @TEXT@; }
 /* Card that groups the rows of a Settings section: it replaces the flat
    list of separate rows split by hairlines. */
 QFrame#settingsCard {
-    background: #181818; border: 1px solid @BORDER@; border-radius: 10px;
+    background: #181818; border: 1px solid @BORDER@; border-radius: 16px;
 }
 QLabel#popupText { color: @MUTED@; }
 /* The Settings scroll area paints no background: the page already has its own. */
