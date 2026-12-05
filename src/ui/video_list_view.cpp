@@ -159,7 +159,7 @@ public:
         pen.setWidth(2);
         p->setPen(pen);
         p->setBrush(Qt::NoBrush);
-        p->drawRoundedRect(QRectF(r).adjusted(1.5, 1.5, -1.5, -1.5), 6, 6);
+        p->drawRoundedRect(QRectF(r).adjusted(1.5, 1.5, -1.5, -1.5), 12, 12);
 
         p->setFont(shrunkFont(p->font(), 2));
         const QFontMetricsF fm(p->font());
@@ -170,7 +170,7 @@ public:
                         fm.height() + 3);
         p->setPen(Qt::NoPen);
         p->setBrush(nt::kAccent);
-        p->drawRoundedRect(bg, 4, 4);
+        p->drawRoundedRect(bg, 6, 6);
         QFont bf = p->font();
         bf.setBold(true);
         p->setFont(bf);
@@ -215,7 +215,7 @@ public:
                         w, fm.height() + 4);
         p->setPen(Qt::NoPen);
         p->setBrush(bg);
-        p->drawRoundedRect(box, 4, 4);
+        p->drawRoundedRect(box, 6, 6);
         p->setPen(Qt::white);
         p->drawText(box, Qt::AlignCenter, text);
         p->restore();
@@ -280,7 +280,7 @@ public:
         const QString key = cacheKeyFor(v);
         const QPixmap pm = m_thumbs->pixmap(key);
         QPainterPath clip;
-        clip.addRoundedRect(r, 8, 8);
+        clip.addRoundedRect(r, 12, 12);
         p->save();
         p->setClipPath(clip);
         if (pm.isNull()) {
@@ -390,7 +390,16 @@ private:
     {
         const QRect r = opt.rect;
         if (opt.state & QStyle::State_MouseOver) {
-            p->fillRect(r, nt::kHover);
+            // Rounded tonal container, not the sharp full-cell band the grid
+            // used before: the highlight reads as a card, not as a row filling
+            // the whole width. Radius 12 matches the thumbnail and the card
+            // radius token.
+            p->save();
+            p->setRenderHint(QPainter::Antialiasing);
+            p->setPen(Qt::NoPen);
+            p->setBrush(nt::kHover);
+            p->drawRoundedRect(QRectF(r).adjusted(2, 2, -2, -2), 12, 12);
+            p->restore();
         }
 
         const qreal gw = m_cellW > 0 ? m_cellW : kGridW * m_scale;
@@ -531,7 +540,7 @@ private:
             p->setRenderHint(QPainter::Antialiasing);
             p->setPen(Qt::NoPen);
             p->setBrush(nt::kHover);
-            p->drawRoundedRect(QRectF(r).adjusted(2, 2, -2, -2), 8, 8);
+            p->drawRoundedRect(QRectF(r).adjusted(2, 2, -2, -2), 12, 12);
             p->restore();
         }
         if (row == m_currentRow)
