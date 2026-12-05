@@ -362,7 +362,7 @@ QWidget#playerOverlay {
     border-radius: 20px;
 }
 QWidget#playerOverlay QPushButton#iconBtn {
-    border-radius: 17px;
+    border-radius: 18px;
     padding: 6px;
 }
 /* Main transport action: the ONLY filled disc of the bar. Light fill with a
@@ -378,12 +378,23 @@ QWidget#playerOverlay QPushButton#ovPlay {
 QWidget#playerOverlay QPushButton#ovPlay:hover { background: #FFFFFF; }
 QWidget#playerOverlay QPushButton#ovPlay:pressed { background: @TEXTSOFT@; }
 QWidget#playerOverlay QPushButton#ovPlay:disabled { background: @DISABLED@; }
-/* Time display of the player row: elapsed / duration (see WatchPage). */
-QLabel#ovPos, QLabel#ovDur, QLabel#ovTimeSep { color: @TEXTSOFT@; font-size: 12px; }
-/* In a live stream (dynamic property live): the "EN VIVO" mark of the clock goes
-   in the accent and the negative timer writes whatever WatchPage indicates. */
-QLabel#ovPos[live="true"] { color: @ACCENT@; }
-QLabel#ovTimeSep { color: @MUTED@; font-size: 11px; }
+/* Time chip of the player row: a CLICKABLE pill (elapsed / total, or the time
+   left). The translucent fill follows the redesign mock
+   (rgba(255,255,255,.12)); the chip reads as a soft capsule over the panel
+   with no border. The action is a tap, so it keeps a hover lift. */
+QPushButton#ovTime {
+    background: rgba(255, 255, 255, 30);
+    border: none;
+    border-radius: 13px;
+    padding: 3px 10px;
+    color: @TEXT@;
+    font-size: 12px;
+    font-weight: 600;
+}
+QPushButton#ovTime:hover { background: rgba(255, 255, 255, 48); }
+QPushButton#ovTime:pressed { background: rgba(255, 255, 255, 64); }
+/* In a live stream (dynamic property live) the whole chip goes in the accent. */
+QPushButton#ovTime[live="true"] { color: @ACCENT@; }
 /* Floating timestamp badge above the seek slider on hover */
 QLabel#seekBubble {
     background-color: @POPOVER@;

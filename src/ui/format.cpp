@@ -32,6 +32,17 @@ QString durationLabel(int seconds)
     return fmtTime(seconds);
 }
 
+QString clockChip(double position, double duration, bool remaining)
+{
+    const QString elapsed = fmtTime(position);
+    if (duration <= 0.0)
+        return elapsed + QStringLiteral(" / ") + fmtTime(0.0);
+    if (remaining)
+        return elapsed + QStringLiteral(" / -")
+               + fmtTime(qMax(0.0, duration - position));
+    return elapsed + QStringLiteral(" / ") + fmtTime(duration);
+}
+
 QString compactCount(qint64 count)
 {
     if (count <= 0)

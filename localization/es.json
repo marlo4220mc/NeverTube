@@ -126,6 +126,8 @@
     "player.addToPlaylist": "Añadir a playlist",
     "player.quality": "Calidad de vídeo",
     "player.fullscreen": "Pantalla completa\nF",
+    "player.timeRemaining": "Mostrar tiempo restante",
+    "player.timeTotal": "Mostrar duración total",
     "watch.like": "Me gusta",
     "shorts.previous": "Anterior\n↑",
     "shorts.next": "Siguiente\n↓",

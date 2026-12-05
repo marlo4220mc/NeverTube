@@ -248,6 +248,10 @@ private:
     void showOverlayControls();
     void hideOverlayControls();
     void updateOverlayIcons();
+    // Repaints the clock chip of the control bar from m_lastPos / m_lastDur
+    // (or the live mark). Separate from the tick so clicking the chip swaps
+    // total <-> remaining without waiting for the next position update.
+    void updateClockChip();
     bool isVideoClick(const QObject *watched) const;
     bool isControlClick(const QObject *watched) const;
 
@@ -357,11 +361,17 @@ private:
     QPushButton *m_ovPrevBtn = nullptr;
     QPushButton *m_ovRepeatBtn = nullptr;
     SeekSlider *m_ovSeek = nullptr;
-    // The clock is split: elapsed to the left of the slider, duration to
-    // the right (as in the mockup). It used to be a single "0:00 / 0:00".
-    QLabel *m_ovPos = nullptr;
-    QLabel *m_ovDur = nullptr;
-    QLabel *m_ovTimeSep = nullptr;
+    // Clock chip: elapsed / total (or "EN VIVO"). It is CLICKABLE, so a tap
+    // swaps the right half between the total duration and the time left (the
+    // "tiempo clicable" of the redesign). One widget, so the chip reads as a
+    // single pill instead of three bare labels.
+    QPushButton *m_ovTime = nullptr;
+    // false = "0:00 / 18:41" (total); true = "0:00 / -18:41" (remaining).
+    bool m_showRemaining = false;
+    // Last position/duration fed by the clock tick (seconds), kept so the chip
+    // can be rebuilt on click without waiting for the next tick.
+    double m_lastPos = 0.0;
+    double m_lastDur = 0.0;
     // Visible state of live mode (bar at the end, "EN VIVO", negative
     // clock). The DETECTION lives in nt::LiveDetector (unstable-duration
     // evidence + unlock); it is reset when the video changes.

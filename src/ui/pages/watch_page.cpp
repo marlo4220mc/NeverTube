@@ -82,11 +82,11 @@ constexpr int kShortsHoldMs = 500;
 
 // Video widths below which the control row trims
 // elements, from least to most priority (like YouTube: first the volume
-// slider, then the time labels). The sums come from the code, not by eye
-// (the iconBtn buttons measure icon + 12 QSS padding; the clocks ~30 px
-// at 12 px; the separators 1+12 px):
+// slider, then the clock chip). The sums come from the code, not by eye
+// (the iconBtn buttons measure icon + 12 QSS padding; the clock chip ~90 px
+// at 12 px: "0:00 / 18:41" plus 20 QSS padding; the separators 1+12 px):
 //   transport (5 buttons: shuffle/prev/play/next/repeat)     162
-//   elapsed+duration clocks                                  ~60  (< kCtrlWithTimeMinW)
+//   clock chip (one clickable pill)                          ~90  (< kCtrlWithTimeMinW)
 //   separators (2)                                           ~26
 //   volume (mute 30 + fixed slider 80)                       110  (< kCtrlWithVolMinW)
 //   actions (4 buttons: captions/playlist/gear/fs)           120
@@ -98,7 +98,7 @@ constexpr int kShortsHoldMs = 500;
 // volume slider do not yield and the trim would fall on the icons and the clock).
 // They include the 32 px the floating box loses to its inset (2 x 16).
 constexpr int kCtrlWithVolMinW = 572;
-constexpr int kCtrlWithTimeMinW = 452;
+constexpr int kCtrlWithTimeMinW = 470;
 
 // Video area inside the overlay. gl1 (the layout that carries the box) used
 // contentsMargins 0, so the box took the whole width with no separator. This
@@ -793,24 +793,20 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
     });
     btnRow->addWidget(m_ovVolume);
 
-    // Time text: 0:00 / 0:00
-    auto *timeLay = new QHBoxLayout;
-    timeLay->setContentsMargins(6, 0, 6, 0);
-    timeLay->setSpacing(3);
-
-    m_ovPos = new QLabel(QStringLiteral("0:00"), m_ctrlBar);
-    m_ovPos->setObjectName(QStringLiteral("ovPos"));
-    timeLay->addWidget(m_ovPos);
-
-    m_ovTimeSep = new QLabel(QStringLiteral("/"), m_ctrlBar);
-    m_ovTimeSep->setObjectName(QStringLiteral("ovTimeSep"));
-    timeLay->addWidget(m_ovTimeSep);
-
-    m_ovDur = new QLabel(QStringLiteral("0:00"), m_ctrlBar);
-    m_ovDur->setObjectName(QStringLiteral("ovDur"));
-    timeLay->addWidget(m_ovDur);
-
-    btnRow->addLayout(timeLay);
+    // Clock chip: one CLICKABLE pill ("0:00 / 18:41") that swaps to the time
+    // left when tapped. A flat QPushButton (not labels) so the tap is a real
+    // control; the pill look comes from the QSS (#ovTime). NoFocus: it is a
+    // secondary control and the ring over the video would be noise.
+    m_ovTime = new QPushButton(m_ctrlBar);
+    m_ovTime->setObjectName(QStringLiteral("ovTime"));
+    m_ovTime->setCursor(Qt::PointingHandCursor);
+    m_ovTime->setFocusPolicy(Qt::NoFocus);
+    connect(m_ovTime, &QPushButton::clicked, this, [this]() {
+        m_showRemaining = !m_showRemaining;
+        updateClockChip();
+    });
+    updateClockChip();
+    btnRow->addWidget(m_ovTime);
 
     // Separator / flex stretch between left and right controls
     btnRow->addStretch(1);
@@ -903,12 +899,8 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
         if (w <= 0) {
             if (m_ovVolume->isHidden())
                 m_ovVolume->setVisible(true);
-            if (m_ovPos->isHidden()) {
-                m_ovPos->setVisible(true);
-                m_ovDur->setVisible(true);
-                if (m_ovTimeSep)
-                    m_ovTimeSep->setVisible(!m_liveMedia);
-            }
+            if (m_ovTime->isHidden())
+                m_ovTime->setVisible(true);
             return;
         }
         const bool showVol = (w >= kCtrlWithVolMinW);
@@ -919,12 +911,8 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
         // hidden) and a relayout would be forced on every resize.
         if (m_ovVolume->isHidden() == showVol)
             m_ovVolume->setVisible(showVol);
-        if (m_ovPos->isHidden() == showTime) {
-            m_ovPos->setVisible(showTime);
-            m_ovDur->setVisible(showTime);
-            if (m_ovTimeSep)
-                m_ovTimeSep->setVisible(showTime && !m_liveMedia);
-        }
+        if (m_ovTime->isHidden() == showTime)
+            m_ovTime->setVisible(showTime);
     };
 
     m_qualityMenu = new QFrame(gl);
@@ -1839,10 +1827,7 @@ void WatchPage::onCurrentChanged()
     if (m_liveMedia) {
         m_liveMedia = false;
         m_ovSeek->setLive(false);
-        m_ovPos->setProperty("live", false);
-        m_ovPos->style()->unpolish(m_ovPos);
-        m_ovPos->style()->polish(m_ovPos);
-        m_ovPos->update();
+        updateClockChip();
     }
     m_ovSubsBtn->setEnabled(false);
     m_pendingSubtitleUrl.clear();
@@ -2864,10 +2849,7 @@ void WatchPage::onPositionChanged(double position, double duration)
         m_liveMedia = false;
         m_ovSeek->setLive(false);
         m_liveDurPeak = 0.0;
-        m_ovPos->setProperty("live", false);
-        m_ovPos->style()->unpolish(m_ovPos);
-        m_ovPos->style()->polish(m_ovPos);
-        m_ovPos->update();
+        updateClockChip();
         NT_DEBUG("E2E live released (app stream) pos=%.1f dur=%.1f\n",
                  position, duration);
     }
@@ -2887,37 +2869,27 @@ void WatchPage::onPositionChanged(double position, double duration)
                  live ? "detect" : "released", position, duration);
         // Negative clock from zero on each (re)entry.
         m_liveDurPeak = 0.0;
-        // The "EN VIVO" mark is painted in the accent with a QSS rule by
-        // dynamic property (re-polish required when changing it).
-        m_ovPos->setProperty("live", live);
-        m_ovPos->style()->unpolish(m_ovPos);
-        m_ovPos->style()->polish(m_ovPos);
-        m_ovPos->update();
     }
     QSignalBlocker blockOv(m_ovSeek);
+    m_lastPos = position;
+    m_lastDur = duration;
     if (m_liveMedia) {
         // Bar at the end: the playhead glued to the right edge and the live's
         // history fills backwards. The negative clock uses the PEAK
-        // duration seen (monotonic, without the back-and-forth of the DVR window); without
-        // known duration only the mark remains.
+        // duration seen (monotonic, without the back-and-forth of the DVR
+        // window); without a known duration only the mark remains.
         m_ovSeek->setRange(0, 1);
         m_ovSeek->setValue(1);
-        m_ovPos->setText(nt::tr("watch.live"));
         m_liveDurPeak = qMax(m_liveDurPeak, duration);
-        m_ovDur->setText(m_liveDurPeak > 0
-                             ? QStringLiteral("-%1").arg(fmtTime(m_liveDurPeak))
-                             : QString());
-        if (m_ovTimeSep)
-            m_ovTimeSep->hide();
     } else {
         m_ovSeek->setRange(0, duration > 0 ? qRound(duration) : 0);
         if (!m_ovSeek->isSeeking())
             m_ovSeek->setValue(qRound(position));
-        m_ovPos->setText(fmtTime(position));
-        m_ovDur->setText(fmtTime(duration));
-        if (m_ovTimeSep)
-            m_ovTimeSep->setVisible(duration > 0 && !m_ovDur->isHidden());
     }
+    // The chip is rebuilt from m_lastPos / m_lastDur (and the live mark). The
+    // "EN VIVO" accent re-polish lives in updateClockChip(), the single place
+    // that owns the dynamic property.
+    updateClockChip();
     // "Anterior" is enabled on crossing the restart threshold (advanced); the
     // change is only applied when it differs, so it is not repainted every second.
     if (m_ovPrevBtn) {
@@ -3617,6 +3589,35 @@ void WatchPage::hideOverlayControls()
     }
 }
 
+void WatchPage::updateClockChip()
+{
+    if (!m_ovTime)
+        return;
+    // Dynamic property `live` drives the accent rule (#ovTime[live="true"]);
+    // re-polish only on a real change so the common tick does not thrash the
+    // style engine.
+    const bool live = m_liveMedia;
+    if (m_ovTime->property("live").toBool() != live) {
+        m_ovTime->setProperty("live", live);
+        m_ovTime->style()->unpolish(m_ovTime);
+        m_ovTime->style()->polish(m_ovTime);
+    }
+    if (live) {
+        // The mark, plus the time since the broadcast started when a peak
+        // duration is known ("EN VIVO · -18:41").
+        m_ovTime->setText(
+            m_liveDurPeak > 0.0
+                ? QStringLiteral("%1 · -%2")
+                      .arg(nt::tr("watch.live"), fmtTime(m_liveDurPeak))
+                : nt::tr("watch.live"));
+        m_ovTime->setToolTip(QString());
+        return;
+    }
+    m_ovTime->setText(clockChip(m_lastPos, m_lastDur, m_showRemaining));
+    // The tooltip names the ACTION of the next tap, not the state.
+    m_ovTime->setToolTip(nt::tr(m_showRemaining ? "player.timeTotal"
+                                                : "player.timeRemaining"));
+}
 
 void WatchPage::updateOverlayIcons()
 {

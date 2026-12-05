@@ -6,6 +6,11 @@ struct VideoInfo;
 
 QString fmtTime(double seconds);
 QString durationLabel(int seconds);
+// Clock chip of the player control bar: "0:00 / 18:41". With `remaining`
+// true the right half is the time LEFT, prefixed with "-" ("0:00 / -16:07"),
+// which is what a tap on the chip swaps to (the "tiempo clicable" of the
+// redesign). Pure, so the toggle is regression-tested without a player.
+QString clockChip(double position, double duration, bool remaining);
 QString compactCount(qint64 count);
 QString publishedLabel(const QString &publishedAt);
 QString viewsLabel(qint64 count);

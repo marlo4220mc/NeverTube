@@ -4208,6 +4208,22 @@ bool MainWindow::shortsTabSelfTest()
               "el mini reproductor arranca oculto");
     }
 
+    // 2a-bis. The player clock is ONE clickable chip (not three bare labels):
+    // a tap swaps total <-> remaining, the "tiempo clicable" of the redesign.
+    // The swap is a pure function (clockChip) checked without a player; the
+    // live widget is checked to exist and to be a push button.
+    {
+        check(clockChip(154.0, 1121.0, false) == QLatin1String("2:34 / 18:41"),
+              "el chip del reloj muestra posicion / duracion");
+        check(clockChip(154.0, 1121.0, true) == QLatin1String("2:34 / -16:07"),
+              "un toque en el reloj conmuta a tiempo restante");
+        check(clockChip(0.0, 0.0, true) == QLatin1String("0:00 / 0:00"),
+              "sin duracion el reloj no inventa tiempo restante");
+        auto *chip = window.findChild<QPushButton *>(QStringLiteral("ovTime"));
+        check(chip && chip->text().contains(QLatin1Char('/')),
+              "el reloj del reproductor es un chip clicable");
+    }
+
     // 2b. Rail geometry: the navigation is a VERTICAL rail on the left (the
     // redesign), not the old bottom bar. The shell change is visual, so the
     // only way to regression-test it offline is the geometry: narrow column,
