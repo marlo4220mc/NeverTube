@@ -201,13 +201,13 @@ HomePage::HomePage(Yt *yt, SubscriptionsRepo *subs, HistoryRepo *history,
     bodyLayout->addWidget(m_homeTitle);
     bodyLayout->addWidget(m_homeGrid);
 
-    // Put the real YouTube recommendation surface first. The legacy page was
-    // ordered as Continue/Discover/Subscriptions/Recommended; the redesign
-    // makes "Para ti" the primary content directly below the chip rail.
+    // Keep the original Home priority: personalized/local content first,
+    // YouTube recommendations after it. The chips belong to the YouTube
+    // block, so they move together with "Para ti" below subscriptions.
+    bodyLayout->removeWidget(m_homeChips);
     bodyLayout->removeWidget(m_homeTitle);
     bodyLayout->removeWidget(m_homeGrid);
-    bodyLayout->removeWidget(m_homeChips);
-    const int homeTop = bodyLayout->indexOf(m_busy) + 1;
+    const int homeTop = bodyLayout->indexOf(m_feedGrid) + 1;
     bodyLayout->insertWidget(homeTop, m_homeChips);
     bodyLayout->insertWidget(homeTop + 1, m_homeTitle);
     bodyLayout->insertWidget(homeTop + 2, m_homeGrid);
