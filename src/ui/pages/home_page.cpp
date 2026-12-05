@@ -586,9 +586,14 @@ void HomePage::loadSections()
         loadFeed();
 
     // 3) ✨ Recommended by YouTube
-    if (!cachedFresh(m_homeFetchedAt, kHomeTtlMs) && !m_homeBusy) {
+    // The old cache contains only a flat list and cannot reconstruct shelves.
+    // Always perform one structured fetch after startup; subsequent visits use
+    // the normal TTL while the current page already has real shelves.
+    if ((!m_homeSectionsLoaded
+         || !cachedFresh(m_homeFetchedAt, kHomeTtlMs)) && !m_homeBusy) {
         m_homeBusy = true;
-        NT_DEBUG("E2E home fetchHome\n");
+        NT_DEBUG("E2E home fetchHome structured=%d\n",
+                 m_homeSectionsLoaded ? 0 : 1);
         m_yt->home();
     }
 
@@ -765,6 +770,7 @@ void HomePage::buildHomeSections(const QVector<HomeSection> &sections)
         button->deleteLater();
     }
     m_homeSections = sections;
+    m_homeSectionsLoaded = !sections.isEmpty();
     m_homeShelves.clear();
     m_home.clear();
     m_homeChipsButtons.clear();

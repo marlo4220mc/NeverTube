@@ -237,6 +237,10 @@ private:
     QHash<QString, QString> m_channelNames;
     bool m_feedBusy = false;
     bool m_homeBusy = false;
+    // The persisted cache is flat and predates HomeSection. It may be shown
+    // immediately, but the structured feed must be fetched once per page
+    // lifetime so the real shelves can replace it.
+    bool m_homeSectionsLoaded = false;
     QString m_currentVideoId;
     bool m_miniVisible = false;
     QVBoxLayout *m_bodyLayout = nullptr;
