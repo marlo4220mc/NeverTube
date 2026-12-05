@@ -349,19 +349,17 @@ QWidget#miniBar QPushButton#iconBtn { padding: 4px; }
 QWidget#watchBody { background-color: #0F0F0F; }
 QWidget#cardPanel { background-color: #181818; border: 1px solid @BORDER@; border-radius: 16px; }
 
-/* Player controls box. The 12 px separator that makes it float is not from
-   QSS but from the layout (gl1 in watch_page.cpp); here only the borders go.
-   The top one is white at 28 % and the rest in the border gray:
-   separately none reads against every video (1.33:1 the gray on dark,
-   1.04:1 the white on light), together there is always an edge that delimits it. */
-/* Docked controls at the bottom of the video with smooth dark gradient (FreeTube style) */
+/* Player controls box: a FLOATING, translucent rounded panel over the video
+   (redesign). The 16 px inset that makes it float comes from the layout (gl1
+   in watch_page.cpp); here go the fill, the outline and the corners. The
+   outline is white at 28 % (@OVERLAY_EDGE@): the gray border alone does not
+   read over dark video (1.33:1) and the white alone does not over light video
+   (1.04:1); together there is always an edge. The fill at ~75 % keeps the
+   controls legible over any frame without hiding it entirely. */
 QWidget#playerOverlay {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                                stop:0 rgba(0, 0, 0, 0),
-                                stop:0.25 rgba(0, 0, 0, 130),
-                                stop:1.0 rgba(0, 0, 0, 220));
-    border: none;
-    border-radius: 0px;
+    background: rgba(15, 15, 15, 190);
+    border: 1px solid @OVERLAY_EDGE@;
+    border-radius: 20px;
 }
 QWidget#playerOverlay QPushButton#iconBtn {
     border-radius: 17px;

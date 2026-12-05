@@ -92,11 +92,13 @@ constexpr int kShortsHoldMs = 500;
 //   actions (4 buttons: captions/playlist/gear/fs)           120
 //   side margins of barLay                                   24
 //   gaps (6 of them)                                         30-84
+//   side inset of the floating box (gl1)                     32
 // The progress slider is the only flexible one (stretch) and takes the rest; the
 // thresholds leave slack so as not to trim buttons (the setFixedWidth of the
 // volume slider do not yield and the trim would fall on the icons and the clock).
-constexpr int kCtrlWithVolMinW = 540;
-constexpr int kCtrlWithTimeMinW = 420;
+// They include the 32 px the floating box loses to its inset (2 x 16).
+constexpr int kCtrlWithVolMinW = 572;
+constexpr int kCtrlWithTimeMinW = 452;
 
 // Video area inside the overlay. gl1 (the layout that carries the box) used
 // contentsMargins 0, so the box took the whole width with no separator. This
@@ -708,7 +710,11 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
     auto *gl = new OverlayHost;
     gl->setStyleSheet(QStringLiteral("background: transparent;"));
     auto *gl1 = new QVBoxLayout(gl);
-    gl1->setContentsMargins(0, 0, 0, 0);
+    // The control box FLOATS: it is inset from the left/right/bottom edges so
+    // its rounded container reads as a panel over the video (redesign mock),
+    // instead of a full-width strip glued to the bottom. The side inset is
+    // compensated in the responsive thresholds (kCtrlWithVolMinW/TimeMinW).
+    gl1->setContentsMargins(16, 0, 16, 16);
     gl1->setSpacing(0);
     gl1->addStretch(1);
 
