@@ -829,10 +829,10 @@ void HomePage::buildHomeSections(const QVector<HomeSection> &sections)
         shelf.grid->setVisible(true);
     }
 
-    // Only these two top-level destinations are interactive. Individual
-    // YouTube shelves remain ordinary content, not navigation chips.
-    // Build the rail whenever the YouTube block exists, even if the local
-    // "Continuar viendo" shelf is currently empty.
+    // The first chip points to local/personal content. The remaining chips
+    // point to the actual YouTube shelves, in feed order. They are navigation
+    // shortcuts only; the shelves themselves remain ordinary full-width
+    // content with no nested scrolling.
     if (!m_homeShelves.isEmpty()) {
         auto addChip = [this](const QString &text, QWidget *target,
                               bool active) {
@@ -852,6 +852,10 @@ void HomePage::buildHomeSections(const QVector<HomeSection> &sections)
         };
         addChip(nt::tr("home.myContent"), m_contTitle, true);
         addChip(nt::tr("home.forYou"), m_homeTitle, false);
+        for (int i = 1; i < m_homeShelves.size(); ++i) {
+            const QString title = m_homeShelves.at(i).title->text();
+            addChip(title, m_homeShelves.at(i).title, false);
+        }
     }
     setHomeSectionVisible(!m_homeShelves.isEmpty());
     updateHomeChipStates();
