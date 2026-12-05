@@ -3,6 +3,7 @@
 #include <cmath>
 
 #include <QColor>
+#include <QHash>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
@@ -106,6 +107,22 @@ static void paintThumb(QPainter &p, const QRectF &r, bool down)
 
 QIcon icon(Icon kind, const QColor &color, int size)
 {
+    // Cache by (icon, size, color hex). Rasterizing the QPixmap + QPainter +
+    // antialiased paths is pure (no side effects) but was repeated on every
+    // call: updateShortsInfo() alone asks for ~8 of them per refresh and a
+    // Short advance fires that refresh several times, all of it on the GUI
+    // thread during playback. The color is keyed by HexArgb so a live accent
+    // change creates a new entry instead of freezing the first color (same
+    // contract as nt::playerIcon()).
+    const QString key = QStringLiteral("%1|%2|%3")
+                            .arg(static_cast<int>(kind))
+                            .arg(size)
+                            .arg(color.name(QColor::HexArgb));
+    static QHash<QString, QIcon> cache;
+    const auto hit = cache.constFind(key);
+    if (hit != cache.constEnd())
+        return hit.value();
+
     QPixmap pm(size, size);
     pm.fill(Qt::transparent);
     QPainter p(&pm);
@@ -508,7 +525,9 @@ QIcon icon(Icon kind, const QColor &color, int size)
         break;
     }
     p.end();
-    return QIcon(pm);
+    const QIcon ic(pm);
+    cache.insert(key, ic);
+    return ic;
 }
 
 QPixmap appLogo(int size)
@@ -538,6 +557,15 @@ QPixmap circularAvatar(const QPixmap &src, int size)
 {
     if (src.isNull() || size <= 0)
         return QPixmap();
+    // Cache by (source pixmap, size): the smooth scale + circular clip +
+    // antialiased draw is not free and updateShortsInfo()/onAvatarReady()
+    // repeat it for the same avatar every time the chrome is rebuilt.
+    const QString key =
+        QStringLiteral("%1|%2").arg(src.cacheKey()).arg(size);
+    static QHash<QString, QPixmap> cache;
+    const auto hit = cache.constFind(key);
+    if (hit != cache.constEnd())
+        return hit.value();
     const QPixmap scaled = src.scaled(size, size, Qt::KeepAspectRatioByExpanding,
                                      Qt::SmoothTransformation);
     const QPixmap base = scaled.copy((scaled.width() - size) / 2,
@@ -550,6 +578,12 @@ QPixmap circularAvatar(const QPixmap &src, int size)
     clip.addEllipse(0, 0, size, size);
     p.setClipPath(clip);
     p.drawPixmap(0, 0, base);
+    // Bound the cache: comment rows decode a fresh pixmap per author, and a
+    // fresh decode yields a new cacheKey, so an unbounded map would only grow
+    // over a long session. A cheap reset keeps it bounded without an LRU.
+    if (cache.size() > 512)
+        cache.clear();
+    cache.insert(key, out);
     return out;
 }
 

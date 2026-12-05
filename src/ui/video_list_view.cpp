@@ -9,6 +9,7 @@
 
 #include "../i18n.h"
 #include "../models.h"
+#include "../stall_watchdog.h"
 
 Q_DECLARE_METATYPE(VideoInfo)
 #include "format.h"
@@ -766,6 +767,10 @@ QSize VideoListView::gridItemSize() const
 
 void VideoListView::showVideos(const QVector<VideoInfo> &videos, Mode mode)
 {
+    // Names this rebuild in a stall report: it clears and recreates every row
+    // and refreshes every thumbnail synchronously on the GUI thread, and the
+    // queue rows are rebuilt several times per Shorts advance.
+    nt::GuiPhaseScope phase("list::showVideos");
     if (m_hoverTimer)
         m_hoverTimer->stop();
     m_hoverRow = -1;

@@ -258,6 +258,13 @@ private:
     QString pickShortsSoftRefreshToken() const;
     bool canExtendShortsFeed() const;
     bool triggerShortsFeedFallback();
+    // A normal video playing when the Shorts tab is entered is remembered
+    // (queue, index, position) so that leaving Shorts brings it back stopped in
+    // the mini player instead of losing it. forget() drops a stale save when an
+    // explicit open or a Short takes over.
+    void rememberNormalPlaybackForShorts();
+    void restoreNormalPlaybackFromShorts();
+    void forgetShortsRestore();
 
     // The Shorts TAB is playing the reel feed (reel/reel_watch_sequence):
     // "next" pulls the next page of that feed instead of the channel's Shorts
@@ -276,12 +283,20 @@ private:
     QSet<QString> m_shortsUsedSoftTokens;
     // Feed memory of the whole SESSION (not per page): "No me interesa" ids and
     // hidden channels never come back, even after a refresh or a re-seed. The
-    // pause-on-leave flag remembers that the reel was paused because the person
-    // left the tab, so returning to it resumes the same Short (but a Short the
-    // person paused by hand stays paused).
+    // Session-only feed filters.
     QSet<QString> m_shortsNotInterested;
     QSet<QString> m_shortsHiddenChannels;
-    bool m_shortsPausedByLeave = false;
+    // Normal playback saved across the Shorts tab (see the helpers above).
+    bool m_shortsSavedNormal = false;
+    QVector<VideoInfo> m_shortsSavedQueue;
+    int m_shortsSavedIndex = -1;
+    qlonglong m_shortsSavedPosMs = 0;
+    // The restored video is still resolving: pause it the moment its stream
+    // starts, so it comes back stopped in the mini player. The id pins the
+    // pending pause to that one video, so a later unrelated playback is never
+    // paused by a stale flag.
+    bool m_shortsRestorePausePending = false;
+    QString m_shortsRestorePauseId;
     void shortsNotInterested();
     void shortsHideChannel();
 

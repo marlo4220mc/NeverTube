@@ -4,6 +4,7 @@
 
 #include <QApplication>
 #include <QAction>
+#include <QByteArray>
 #include <QClipboard>
 #include <QCursor>
 #include <QGuiApplication>
@@ -34,6 +35,7 @@
 
 #include "../../db/repositories.h"
 #include "../../debug.h"
+#include "../../stall_watchdog.h"
 #include "../../downloader/download_dialog.h"
 #include "../../i18n.h"
 #include "../../models.h"
@@ -51,7 +53,6 @@
 #include "../theme.h"
 #include "../thumbnail_cache.h"
 #include "../video_list_view.h"
-#include "shorts_progress_bar.h"
 
 // Player menu resolutions, from lowest to highest. SINGLE source of
 // truth: the menu indices (m_qualityItems), idxToQuality,
@@ -1314,11 +1315,6 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
     busyLay->addStretch(2);
     m_shortsBusy->hide();
 
-    // Segmented progress bar over the reel sequence. Thin, non-interactive and
-    // click-through, like the phone app's ShortsPlayerProgressPresenter.
-    m_shortsProgress = new nt::ShortsProgressBar(this);
-    m_shortsProgress->hide();
-
     // Scrubbed-preview pill. Its time text is set while dragging the video to
     // the left/right; it is styled by #shortsScrubBubble.
     m_shortsScrubBubble = new QLabel(this);
@@ -1692,10 +1688,8 @@ void WatchPage::onCurrentChanged()
     }
     if (!m_player->isActive()) {
         m_title->setText(nt::tr("watch.playing"));
-        if (m_shortsMode) {
+        if (m_shortsMode)
             updateShortsInfo();
-            updateShortsProgress();
-        }
         return;
     }
     // Page with a single scroll (YouTube style): on changing video it
@@ -1733,22 +1727,31 @@ void WatchPage::onCurrentChanged()
     m_meta->setText(nt::tr("watch.loadingDetails"));
     if (m_shortsMode)
         updateShortsInfo();
-    if (m_shortsMode)
-        updateShortsProgress();
 }
 
 void WatchPage::onQueueChanged()
 {
+    nt::GuiPhaseScope phase("watch::queueChanged");
     m_queue = m_player->queue();
     updateQueue();
     if (m_shortsMode) {
         updateShortsInfo();
-        updateShortsProgress();
     }
 }
 
 void WatchPage::updateQueue()
 {
+    // Shorts mode replaces the body with the player and hides it
+    // (setShortsMode()), so "A continuación" is off-screen. Several per-Short
+    // paths reach here anyway (current change, detail arrival, queue change),
+    // and player_controller even re-emits queueChanged for every loading/status
+    // change. Clearing and recreating every row and re-requesting every
+    // thumbnail — a synchronous JPEG decode per item whenever the LRU evicted
+    // it — is invisible work on the GUI thread during playback. Skip it; the
+    // reel keeps playing from the controller's own queue and setShortsMode()
+    // rebuilds the list once when the body comes back.
+    if (m_shortsMode)
+        return;
     if (!m_player->isActive()) {
         m_nextUpList->clearVideos();
         if (m_bottomWidget)
@@ -1798,8 +1801,20 @@ void WatchPage::updateQueue()
 
 void WatchPage::setShortsMode(bool on)
 {
-    if (m_shortsMode != on) {
+    const bool transition = m_shortsMode != on;
+    if (transition) {
         m_shortsMode = on;
+        // Shorts have no playback controls over the video: the overlay box is
+        // hidden on entering and showOverlayControls() keeps it out. The side
+        // column and a tap on the video are the Shorts transport.
+        if (on) {
+            if (m_ctrlBar)
+                m_ctrlBar->hide();
+            if (m_qualityMenuActive && m_qualityMenu) {
+                m_qualityMenu->hide();
+                m_qualityMenuActive = false;
+            }
+        }
         if (m_playerContainer)
             m_playerContainer->setFillHeight(on);
         // The description/queue leave the page: the only content is the
@@ -1823,8 +1838,6 @@ void WatchPage::setShortsMode(bool on)
             m_shortsBusy->hide();
         if (!on) {
             m_shortsRefreshEnabled = false;
-            if (m_shortsProgress)
-                m_shortsProgress->hide();
             hideShortsScrub();
             m_shortsScrubArmed = false;
             m_shortsScrubbing = false;
@@ -1837,8 +1850,12 @@ void WatchPage::setShortsMode(bool on)
             m_shortsPressWasDouble = false;
         }
     }
+    // Leaving Shorts brings the body back: the list was left untouched while
+    // off-screen (updateQueue() skips it in that mode), so rebuild it once on
+    // the transition (not on every redundant setShortsMode(false)).
+    if (!on && transition)
+        updateQueue();
     updateShortsInfo();
-    updateShortsProgress();
     positionShortsChrome();
     NT_DEBUG("E2E shorts mode=%d\n", on ? 1 : 0);
 }
@@ -1879,11 +1896,11 @@ void WatchPage::setShortsStatus(const QString &text, bool allowRetry)
         }
     }
     updateShortsInfo();
-    updateShortsProgress();
 }
 
 void WatchPage::updateShortsInfo()
 {
+    nt::GuiPhaseScope phase("shorts::info");
     if (!m_shortsInfo || !m_shortsSide)
         return;
     const bool on = m_shortsMode && !m_inFullscreen
@@ -1892,6 +1909,9 @@ void WatchPage::updateShortsInfo()
     m_shortsSide->setVisible(on);
     if (!on) {
         m_shortsInfo->hide();
+        // Invalidate the memo: coming back to Shorts with the same content
+        // must re-run the full decoration (the panel was hidden just above).
+        m_shortsInfoSig.clear();
         return;
     }
     const VideoInfo v = m_player->current();
@@ -1906,6 +1926,46 @@ void WatchPage::updateShortsInfo()
     const bool hasAnyInfo = !v.channel.isEmpty() || !v.title.isEmpty()
                             || !meta.isEmpty();
     m_shortsInfo->setVisible(hasAnyInfo);
+    // Cheap guard before the decoration. updateShortsInfo() is reached from a
+    // dozen places (queue/current/detail/status/fullscreen/accent/channel-info)
+    // and a single Short advance fires several of them; redoing the avatar
+    // pixmap, ~8 vector icons, three unpolish/polish passes, the elided texts
+    // and the relayout when nothing that changes the output changed is pure
+    // GUI-thread work during playback. The signature covers every such input;
+    // only a real change re-decorates. positionShortsChrome() still runs on
+    // the cheap path and the container width is part of the signature, so a
+    // resize takes the full path.
+    const bool subscribed = !v.channelId.isEmpty()
+                            && m_subs->isSubscribed(v.channelId);
+    const bool canPrev = m_player->hasPrevious()
+                         || m_player->shortsCanRequestPrev();
+    const bool canNext = m_player->hasNext()
+                         || m_player->shortsCanRequestNext();
+    const int areaW = m_playerContainer ? m_playerContainer->width() : width();
+    const char sep = '\x1f';
+    QByteArray sig;
+    sig.reserve(192);
+    sig += QByteArray::number(v.viewCount);
+    sig += sep; sig += v.channelId.toUtf8();
+    sig += sep; sig += v.channel.toUtf8();
+    sig += sep; sig += v.title.toUtf8();
+    sig += sep; sig += v.publishedAt.toUtf8();
+    sig += sep; sig += m_channelAvatarKey.toUtf8();
+    sig += sep; sig += QByteArray::number(areaW);
+    sig += sep; sig += QByteArray::number(m_liked ? 1 : 0);
+    sig += sep; sig += QByteArray::number(m_disliked ? 1 : 0);
+    sig += sep; sig += QByteArray::number(m_player->muted() ? 1 : 0);
+    sig += sep; sig += QByteArray::number(subscribed ? 1 : 0);
+    sig += sep; sig += QByteArray::number(m_shortsRefreshEnabled ? 1 : 0);
+    sig += sep; sig += QByteArray::number(canPrev ? 1 : 0);
+    sig += sep; sig += QByteArray::number(canNext ? 1 : 0);
+    sig += sep; sig += nt::accentHex().toUtf8();
+    sig += sep; sig += QByteArray::number(hasAnyInfo ? 1 : 0);
+    if (sig == m_shortsInfoSig) {
+        positionShortsChrome();
+        return;
+    }
+    m_shortsInfoSig = sig;
     if (hasAnyInfo) {
         const QPixmap avatarPm = !m_channelAvatarKey.isEmpty()
             ? m_thumbs->pixmap(m_channelAvatarKey)
@@ -1917,7 +1977,6 @@ void WatchPage::updateShortsInfo()
         m_shortsChannelBtn->setIconSize(QSize(20, 20));
         const QString chName = v.channel.isEmpty() ? nt::tr("shorts.channel")
                                                    : v.channel;
-        const int areaW = m_playerContainer ? m_playerContainer->width() : width();
         const int margin = qMax(12, qMin(24, areaW / 40));
         const int maxInfoW = qMax(160, areaW - 44 - 3 * margin);
         const int infoW = qMin(maxInfoW, qMin(460, qMax(240, areaW / 3)));
@@ -1947,8 +2006,6 @@ void WatchPage::updateShortsInfo()
             nt::kText, 22));
     }
     if (m_shortsSubBtn) {
-        const bool subscribed = !v.channelId.isEmpty()
-                                && m_subs->isSubscribed(v.channelId);
         m_shortsSubBtn->setVisible(!v.channelId.isEmpty());
         m_shortsSubBtn->setText(subscribed ? nt::tr("channel.subscribed")
                                            : nt::tr("channel.subscribe"));
@@ -1967,9 +2024,6 @@ void WatchPage::updateShortsInfo()
         m_shortsMoreBtn->setIcon(nt::icon(nt::Icon::More, nt::kText, 22));
     }
     m_shortsSide->adjustSize();
-    const bool canPrev =
-        m_player->hasPrevious() || m_player->shortsCanRequestPrev();
-    const bool canNext = m_player->hasNext() || m_player->shortsCanRequestNext();
     m_shortsPrevBtn->setEnabled(canPrev);
     m_shortsPrevBtn->setIcon(
         nt::icon(nt::Icon::ArrowUp, canPrev ? nt::kText : nt::kDisabled, 22));
@@ -2010,15 +2064,6 @@ void WatchPage::positionShortsChrome()
         if (m_shortsBusy->isVisible())
             m_shortsBusy->raise();
     }
-    // Segmented progress bar across the top of the video area.
-    if (m_shortsProgress) {
-        const int inset = qMax(10, margin);
-        const int barH = m_shortsProgress->height();
-        m_shortsProgress->setGeometry(area.x() + inset, area.y() + inset / 2,
-                                      qMax(1, area.width() - 2 * inset), barH);
-        if (m_shortsProgress->isVisible())
-            m_shortsProgress->raise();
-    }
     // The preview pill follows the drag; keep it inside the video area.
     if (m_shortsScrubBubble && m_shortsScrubbing) {
         const int bw = m_shortsScrubBubble->width();
@@ -2039,32 +2084,6 @@ void WatchPage::positionShortsChrome()
         m_shortsInfo->raise();
     if (m_shortsSide->isVisible())
         m_shortsSide->raise();
-}
-
-void WatchPage::updateShortsProgress()
-{
-    if (!m_shortsProgress)
-        return;
-    // One segment per Short of the reel sequence, with the playback fraction of
-    // the current one. Only in a real Shorts session (the tab/feed or a channel
-    // Shorts list); a normal playlist opened as a Short has no reel sequence.
-    const bool on = m_shortsMode && !m_shortsStatusVisible
-                    && m_player->isActive() && m_player->shortsSession()
-                    && m_player->queue().size() > 1;
-    if (!on) {
-        m_shortsProgress->hide();
-        return;
-    }
-    const double dur = m_player->duration();
-    const double frac = dur > 0.0
-        ? qBound(0.0, m_player->position() / dur, 1.0)
-        : 0.0;
-    m_shortsProgress->setSequence(m_player->queue().size(), m_player->index(),
-                                  frac);
-    if (!m_shortsProgress->isVisible()) {
-        m_shortsProgress->show();
-        m_shortsProgress->raise();
-    }
 }
 
 bool WatchPage::shortsScrubEnabled() const
@@ -2100,7 +2119,6 @@ void WatchPage::updateShortsScrub(int globalX)
     if (!m_shortsScrubBubble->isVisible())
         m_shortsScrubBubble->show();
     m_shortsScrubBubble->raise();
-    updateShortsProgress();
 }
 
 void WatchPage::hideShortsScrub()
@@ -2518,10 +2536,19 @@ void WatchPage::onDetailReady(const VideoInfo &video, const QString &desc,
         return;
     m_player->applyCurrentDetail(video);
     m_title->setText(m_player->current().title);
-    updateChannelRow();
+    {
+        nt::GuiPhaseScope phase("detail::channelRow");
+        updateChannelRow();
+    }
     m_fetchingDetail = false;
     m_likeCount = likes;
-    applyDescription(desc);
+    {
+        // Parses the description HTML into a rich-text QLabel on the GUI
+        // thread. It lands in the first second of every Short (the /next
+        // round-trip), exactly when mpv is painting the first frame.
+        nt::GuiPhaseScope phase("detail::description");
+        applyDescription(desc);
+    }
     QStringList meta;
     if (video.viewCount > 0)
         meta << viewsLabel(video.viewCount);
@@ -2544,6 +2571,7 @@ void WatchPage::onDetailReady(const VideoInfo &video, const QString &desc,
     // by duration > 0, so losing it would drop the video from the list.
     VideoInfo toCache = video;
     if (m_cache) {
+        nt::GuiPhaseScope phase("detail::cacheUpsert");
         VideoInfo known;
         const bool hasKnown = m_cache->get(toCache.id, known);
         if (toCache.durationSeconds <= 0 && hasKnown && known.durationSeconds > 0)
@@ -2728,10 +2756,6 @@ void WatchPage::onPositionChanged(double position, double duration)
         if (m_ovPrevBtn->isEnabled() != available)
             m_ovPrevBtn->setEnabled(available);
     }
-    // The segmented Shorts bar follows the playback fraction of this Short
-    // (and the queue count whenever a page was appended).
-    if (m_shortsMode)
-        updateShortsProgress();
 }
 
 void WatchPage::onQualityChanged(int index)
@@ -3363,10 +3387,21 @@ bool WatchPage::isControlClick(const QObject *watched) const
 
 void WatchPage::showOverlayControls()
 {
+    nt::GuiPhaseScope phase("overlay::show");
     if (!m_ctrlBar)
         return;
     if (m_overlay->currentIndex() != 0)
         return;
+    // Shorts: no playback controls over the video. Only the "Volver" link
+    // keeps its overlay cycle, so leaving the vertical surface does not trap
+    // the person.
+    if (m_shortsMode) {
+        if (m_back)
+            m_back->setVisible(!m_inFullscreen);
+        if (m_overlayTimer)
+            m_overlayTimer->start();
+        return;
+    }
     NT_DEBUG("E2E overlayShow idx=%d barVisible=%d\n",
              m_overlay->currentIndex(), m_ctrlBar->isVisible());
     m_ctrlBar->show();

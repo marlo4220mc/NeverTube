@@ -16,6 +16,7 @@
 #include <utility>
 
 #include "../debug.h"
+#include "../stall_watchdog.h"
 #include "../yt_innertube.h"
 #include "proto_wire.h"
 
@@ -259,6 +260,7 @@ void SabrSession::stop()
 
 void SabrSession::requestSegment(bool isVideo, int seq, SegmentCallback cb)
 {
+    nt::GuiPhaseScope phase("sabr::requestSegment");
     if (m_stopped || m_failed || seq <= 0) {
         if (cb)
             cb(false, QByteArray());
@@ -379,6 +381,7 @@ QByteArray SabrSession::buildAbrRequestPayload() const
 
 void SabrSession::pump()
 {
+    nt::GuiPhaseScope phase("sabr::pump");
     if (m_inFlight || m_failed || m_stopped)
         return;
 
@@ -433,6 +436,7 @@ void SabrSession::sendAbrRequest()
 {
     if (m_inFlight || m_failed || m_stopped)
         return;
+    nt::GuiPhaseScope phase("sabr::sendAbrRequest");
 
     QUrl url(m_config.serverAbrStreamingUrl);
     if (!url.isValid() || url.scheme() != QLatin1String("https")) {
@@ -558,6 +562,7 @@ void SabrSession::onSocketReadyRead(const QSslSocket *current)
 {
     if (current != m_socket || !m_inFlight)
         return;
+    nt::GuiPhaseScope phase("sabr::onReadyRead");
     m_httpBuf.append(m_socket->readAll());
 
     if (m_httpHeaderSize < 0) {

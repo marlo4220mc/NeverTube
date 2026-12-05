@@ -11,6 +11,7 @@
 #include "debug.h"
 #include "i18n.h"
 #include "playerwidget.h"
+#include "stall_watchdog.h"
 #include "yt.h"
 
 namespace {
@@ -76,6 +77,7 @@ PlayerController::PlayerController(Yt *yt, PlayerWidget *player,
             nextIdx = nextPlayableIndex(0);
         if (nextIdx < 0 || nextIdx == m_index)
             return;
+        nt::GuiPhaseScope phase("queue::prefetch");
         const VideoInfo &next = m_queue.at(nextIdx);
         const QString nextId = next.id;
         if (nextId.size() != 11 || nextId == m_lastPrefetchedNextId)
@@ -180,6 +182,8 @@ void PlayerController::playQueue(const QVector<VideoInfo> &videos,
 
 void PlayerController::setShortsSession(bool enabled)
 {
+    if (m_shortsSession == enabled)
+        return;
     m_shortsSession = enabled;
     if (!enabled) {
         m_shortsLoading = false;
@@ -189,6 +193,7 @@ void PlayerController::setShortsSession(bool enabled)
         m_prefetchTimer->stop();
     if (enabled)
         scheduleNextPrefetch();
+    emit queueChanged();
 }
 
 void PlayerController::setShortsLoading(bool loading)
@@ -787,17 +792,12 @@ bool shortsSessionSelfTest()
     check(!pc.shortsSession() && !pc.shortsCanRequestPrev(),
           "stop() limpia shortsPrevAvailable");
 
-    // Leaving the Player page keeps the Shorts TAB feed (so returning resumes
-    // the same Short) but releases a channel Short (no resume path, no mini
-    // player) and never touches a normal video (mini player, as before).
-    check(shortsKeepsFeedOnLeave(true, true, true),
-          "salir de la pestana Shorts conserva el feed");
-    check(!shortsKeepsFeedOnLeave(true, true, false),
-          "sin sesion Shorts no hay nada que conservar");
-    check(!shortsKeepsFeedOnLeave(true, false, true),
-          "un Short de canal fuera del feed se libera al salir");
-    check(!shortsKeepsFeedOnLeave(false, true, true),
-          "en la propia pagina del reproductor no se toca el feed");
+    // Leaving the Shorts surface stops the session; it never resumes behind
+    // another tab.
+    pc.setShortsSession(true);
+    pc.stop();
+    check(!pc.shortsSession() && pc.phase() == QLatin1String("stopped"),
+          "stop() libera la sesion Shorts al salir de su superficie");
 
     // Feed memory filter: "No me interesa" wins by id, "Ocultar canal" by
     // channel; neither touches an unrelated Short.

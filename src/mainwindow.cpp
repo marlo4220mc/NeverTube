@@ -1471,46 +1471,33 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_pages, &QStackedWidget::currentChanged, this,
             [this](int index) {
                 // Shorts are a surface of their own: no mini player and no OS
-                // media session. Leaving the Shorts TAB while its reel is
-                // playing PAUSES it instead of hiding it in the background
-                // like a normal video, so returning resumes the same Short
-                // (startShortsFeed's resume path). A Short opened explicitly
-                // from a channel has no resume path and no mini player, so it
-                // is released like before.
-                if (index != 3 && m_player.isActive()) {
-                    if (shortsKeepsFeedOnLeave(true, m_shortsFeedMode,
-                                               m_player.shortsSession())) {
-                        // Keep the reel. Pause it if it is playing, and
-                        // remember to pause it if it is still resolving (the
-                        // phaseChanged handler catches the arrival). A Short
-                        // the person paused by hand keeps no flag, so it stays
-                        // paused on return.
-                        const QString ph = m_player.phase();
-                        if (ph == QLatin1String("playing")) {
-                            m_player.playPause();
-                            m_shortsPausedByLeave = true;
-                        } else if (ph == QLatin1String("loading")) {
-                            m_shortsPausedByLeave = true;
-                        }
-                    } else if (!videoKeepsBackgroundSession(
-                                   m_player.shortsSession())) {
-                        // A channel Short outside the feed has no resume path
-                        // and no mini player: released like before.
-                        resetShortsState();
-                        m_player.stop();
-                    }
+                // media session. Leaving it stops playback rather than leaving
+                // it running behind the newly selected page. A normal video
+                // that was playing when Shorts was entered comes back stopped in
+                // the mini player.
+                if (index != 3 && m_player.shortsSession()) {
+                    resetShortsState();
+                    m_player.stop();
+                    restoreNormalPlaybackFromShorts();
                 }
                 updateMiniPlayer();
                 updateDownloadPlaybackState();
             });
     connect(&m_player, &PlayerController::phaseChanged, this,
             [this](const QString &phase) {
-                // A reel left loading when its tab was abandoned: the stream
-                // just arrived, so pause it now instead of playing it with no
-                // visible surface. The resume path clears the flag on return.
-                if (phase == QLatin1String("playing") && m_shortsPausedByLeave
-                    && m_pages && m_pages->currentIndex() != 3)
-                    m_player.playPause();
+                // The normal video restored after leaving Shorts is still
+                // resolving: pause it the moment its stream arrives, so it
+                // comes back stopped in the mini player. Pinned to the restored
+                // id so a stale flag never pauses an unrelated playback.
+                if (phase == QLatin1String("playing")
+                    && m_shortsRestorePausePending
+                    && m_player.current().id == m_shortsRestorePauseId
+                    && m_pages && m_pages->currentIndex() != 3) {
+                    m_shortsRestorePausePending = false;
+                    m_shortsRestorePauseId.clear();
+                    if (m_player.isActive() && !m_player.isPaused())
+                        m_player.playPause();
+                }
             });
     connect(m_yt, &Yt::radioReady, this, &MainWindow::onRadioReadyDiscover);
     connect(m_homeThumbs, &ThumbnailCache::ready, this, [this](const QString &key) {
@@ -1899,6 +1886,7 @@ void MainWindow::setupSystemMedia()
         updateSystemMedia();
     });
     connect(&m_player, &PlayerController::queueChanged, this, [this]() {
+        updateSystemMedia();
         if (m_smc && !m_player.shortsSession())
             m_smc->setCapabilities(
                 m_player.hasNext() || m_player.shortsCanRequestNext(),
@@ -1930,6 +1918,7 @@ void MainWindow::updateSystemMedia()
 {
     if (!m_smc)
         return;
+    m_smc->setAvailable(m_player.isActive() && !m_player.shortsSession());
     if (!videoKeepsBackgroundSession(m_player.shortsSession())) {
         // Shorts are not published to the OS media controls: no track, no
         // progress and no transport for them, so the desktop widget, the
@@ -2204,6 +2193,7 @@ void MainWindow::setupNav()
 
     connect(group, QOverload<int>::of(&QButtonGroup::idClicked), this,
             &MainWindow::onNavButton);
+
 }
 
 void MainWindow::onNavButton(int index)
@@ -2697,9 +2687,70 @@ void MainWindow::resetShortsState()
     m_shortsAdvancePending = false;
     m_shortsPrevPending = false;
     m_shortsUsedSoftTokens.clear();
-    m_shortsPausedByLeave = false;
     if (m_watch)
         m_watch->setShortsRefreshEnabled(false);
+}
+
+// Entering the Shorts tab stops the player to avoid playing the old audio
+// behind the loading cover. If a NORMAL video was the one playing, it is
+// remembered here (queue, index, position) so that leaving Shorts brings it
+// back stopped in the mini player instead of losing it. A Shorts session and a
+// local download are skipped: the first stops with its surface and the second
+// has no id to re-resolve.
+void MainWindow::rememberNormalPlaybackForShorts()
+{
+    // Re-entering Shorts cancels any pause still pending from a previous
+    // restore (the player is about to be stopped anyway).
+    m_shortsRestorePausePending = false;
+    m_shortsRestorePauseId.clear();
+    if (m_player.shortsSession() || !m_player.isActive()
+        || m_player.isLocalFile())
+        return;
+    const int idx = m_player.index();
+    const QVector<VideoInfo> q = m_player.queue();
+    if (idx < 0 || idx >= q.size() || q.at(idx).id.isEmpty())
+        return;
+    m_shortsSavedNormal = true;
+    m_shortsSavedQueue = q;
+    m_shortsSavedIndex = idx;
+    m_shortsSavedPosMs = static_cast<qlonglong>(m_player.position() * 1000.0);
+    NT_DEBUG("E2E shorts save normal id=%s idx=%d pos=%lld\n",
+             q.at(idx).id.toUtf8().constData(), idx,
+             static_cast<long long>(m_shortsSavedPosMs));
+}
+
+// Drops the saved normal playback (and any pending restore pause). Called when
+// an explicit open replaces it or when the restore itself consumed it.
+void MainWindow::forgetShortsRestore()
+{
+    m_shortsSavedNormal = false;
+    m_shortsSavedQueue.clear();
+    m_shortsSavedIndex = -1;
+    m_shortsSavedPosMs = 0;
+    m_shortsRestorePausePending = false;
+    m_shortsRestorePauseId.clear();
+}
+
+// Leaving Shorts: brings back the normal video stopped in the mini player. The
+// queue is re-resolved through playQueue (the stream URLs died with stop()); a
+// pending flag pauses it the moment the stream arrives (see the phaseChanged
+// handler in the constructor).
+void MainWindow::restoreNormalPlaybackFromShorts()
+{
+    if (!m_shortsSavedNormal)
+        return;
+    const QVector<VideoInfo> q = m_shortsSavedQueue;
+    const int idx = m_shortsSavedIndex;
+    const qlonglong posMs = m_shortsSavedPosMs;
+    forgetShortsRestore();
+    if (idx < 0 || idx >= q.size() || q.at(idx).id.isEmpty())
+        return;
+    NT_DEBUG("E2E shorts restore normal id=%s idx=%d pos=%lld\n",
+             q.at(idx).id.toUtf8().constData(), idx,
+             static_cast<long long>(posMs));
+    m_player.playQueue(q, idx, posMs);
+    m_shortsRestorePauseId = q.at(idx).id;
+    m_shortsRestorePausePending = true;
 }
 
 // "No me interesa" of the Shorts column: the current Short is taken out of the
@@ -2819,33 +2870,7 @@ void MainWindow::startShortsFeed()
         showHwPopup();
         return;
     }
-    const bool resume = m_shortsFeedMode && m_player.shortsSession()
-                        && m_player.isActive();
-    if (resume) {
-        if (m_watch) {
-            m_watch->setShortsMode(true);
-            m_watch->setShortsRefreshEnabled(true);
-            m_watch->setShortsStatus(QString());
-        }
-        requestMoreShortsFeed();
-        // Returning to the tab resumes a reel that was paused by leaving it; a
-        // Short the person paused by hand (no flag) stays paused.
-        if (m_shortsPausedByLeave) {
-            m_shortsPausedByLeave = false;
-            if (m_player.isPaused())
-                m_player.playPause();
-        }
-        return;
-    }
-    if (m_shortsFeedMode && m_player.shortsSession() && !m_player.isActive()
-        && m_yt->shortsFeedInFlight()) {
-        if (m_watch) {
-            m_watch->setShortsMode(true);
-            m_watch->setShortsRefreshEnabled(true);
-            m_watch->setShortsStatus(nt::tr("shorts.loading"), false);
-        }
-        return;
-    }
+    rememberNormalPlaybackForShorts();
     m_player.stop();
     resetShortsState();
     m_shortsFeedMode = true;
@@ -2871,6 +2896,7 @@ void MainWindow::refreshShortsFeed()
         showHwPopup();
         return;
     }
+    rememberNormalPlaybackForShorts();
     m_player.stop();
     resetShortsState();
     m_shortsFeedMode = true;
@@ -3665,9 +3691,9 @@ void MainWindow::openWatchAt(const QVector<VideoInfo> &videos, int startIndex,
     m_shortsFallbackStage = 0;
     m_shortsPrevPending = false;
     m_shortsUsedSoftTokens.clear();
-    // A saved "paused because the tab was left" no longer applies: this open
-    // replaces the reel, so the Shorts tab must not auto-resume anything stale.
-    m_shortsPausedByLeave = false;
+    // An explicit open replaces whatever the Shorts tab had in mind: the normal
+    // video saved when Shorts was entered is no longer the one to bring back.
+    forgetShortsRestore();
     if (m_watch)
         m_watch->setShortsRefreshEnabled(false);
     const bool startingShorts = videos.at(startIndex).isShort;
@@ -4082,16 +4108,12 @@ bool MainWindow::shortsTabSelfTest()
                  : nullptr;
         check(body != nullptr && busy != nullptr && retry != nullptr,
               "controles de Shorts existen en WatchPage");
-        QWidget *progress =
-            watch->findChild<QWidget *>(QStringLiteral("shortsProgress"));
         QWidget *scrubBubble =
             watch->findChild<QWidget *>(QStringLiteral("shortsScrubBubble"));
         QWidget *likePill =
             watch->findChild<QWidget *>(QStringLiteral("shortsLikePill"));
-        check(progress != nullptr && scrubBubble != nullptr
-                  && likePill != nullptr,
-              "barra segmentada, burbuja de scrub y aviso de Me gusta existen en"
-              " WatchPage");
+        check(scrubBubble != nullptr && likePill != nullptr,
+              "burbuja de scrub y aviso de Me gusta existen en WatchPage");
         check(!watch->shortsMode(), "WatchPage inicia fuera de modo Shorts");
         check(body && body->isVisible(),
               "cuerpo normal visible antes de entrar a Shorts");
@@ -4216,24 +4238,6 @@ bool MainWindow::shortsTabSelfTest()
               == QLatin1String("https://www.youtube.com/shorts/abc123XYZ_-"),
           "la URL de compartir de un Short es la de /shorts/");
     {
-        // Segmented Shorts progress bar layout (pure): the whole sequence when
-        // it fits, otherwise a maxSegments window centered on the current one.
-        const ShortsProgressWindow whole = shortsProgressWindow(6, 3, 100);
-        check(whole.first == 0 && whole.count == 6,
-              "barra segmentada: secuencia corta muestra todos los segmentos");
-        const ShortsProgressWindow mid = shortsProgressWindow(500, 250, 100);
-        check(mid.count == 100 && mid.first == 200,
-              "barra segmentada: ventana centrada en el Short actual");
-        const ShortsProgressWindow start = shortsProgressWindow(500, 3, 100);
-        check(start.count == 100 && start.first == 0,
-              "barra segmentada: cerca del inicio la ventana no se sale");
-        const ShortsProgressWindow end = shortsProgressWindow(500, 499, 100);
-        check(end.count == 100 && end.first == 400,
-              "barra segmentada: cerca del final la ventana no se sale");
-        const ShortsProgressWindow empty = shortsProgressWindow(0, 0, 100);
-        check(empty.count == 0, "barra segmentada: sin Shorts no hay segmentos");
-    }
-    {
         // Shorts gesture precedence (pure): hold > scrub > double tap > tap.
         check(shortsGestureOutcome(true, true, true)
                   == ShortsGestureOutcome::Hold,
@@ -4287,6 +4291,32 @@ bool MainWindow::shortsTabSelfTest()
           "pagina de varios Shorts reinicia el contador singleton");
     window.resetShortsState();
     window.m_player.stop();
+
+    // 6. Mini player short round-trip bookkeeping (pure MainWindow state, no
+    // network): entering Shorts again keeps a previous save (the reel is never
+    // saved over a normal video), an explicit open drops it, and restoring
+    // with nothing saved consumes it without leaving a stale pending pause.
+    window.forgetShortsRestore();
+    check(!window.m_shortsSavedNormal && window.m_shortsSavedQueue.isEmpty()
+              && window.m_shortsSavedIndex == -1
+              && window.m_shortsSavedPosMs == 0
+              && !window.m_shortsRestorePausePending
+              && window.m_shortsRestorePauseId.isEmpty(),
+          "forgetShortsRestore deja limpio el guardado del mini player");
+    window.rememberNormalPlaybackForShorts();
+    check(!window.m_shortsSavedNormal,
+          "sin reproduccion activa no se guarda ninguna reproduccion normal");
+    window.m_player.setShortsSession(true);
+    window.m_shortsSavedNormal = true;
+    window.m_shortsSavedIndex = 0;
+    window.rememberNormalPlaybackForShorts();
+    check(window.m_shortsSavedNormal && window.m_shortsSavedIndex == 0,
+          "reentrar a Shorts no pisa el guardado normal previo");
+    window.m_player.stop();
+    window.restoreNormalPlaybackFromShorts();
+    check(!window.m_shortsSavedNormal && !window.m_shortsRestorePausePending
+              && window.m_shortsRestorePauseId.isEmpty(),
+          "restaurar sin cola valida consume el guardado sin pausa pendiente");
 
     std::fprintf(stderr, "SHORTS-TAB SELFTEST %s\n", ok ? "OK" : "FAIL");
     return ok;

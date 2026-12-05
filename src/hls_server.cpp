@@ -7,6 +7,7 @@
 #include <QTcpSocket>
 
 #include "sabr/sabr_session.h"
+#include "stall_watchdog.h"
 
 namespace {
 
@@ -84,6 +85,7 @@ void HlsServer::onNewConnection()
     while (QTcpSocket *socket = m_server->nextPendingConnection()) {
         buffers.insert(socket, QByteArray());
         connect(socket, &QTcpSocket::readyRead, socket, [this, socket]() {
+            nt::GuiPhaseScope phase("hls::request");
             auto *buf = &buffers[socket];
             buf->append(socket->readAll());
             const int end = buf->indexOf("\r\n\r\n");

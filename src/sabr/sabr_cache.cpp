@@ -1,5 +1,7 @@
 #include "sabr_cache.h"
 
+#include "../stall_watchdog.h"
+
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -53,6 +55,7 @@ QString SabrMediaCache::filePath(const QString &videoId, int itag, quint64 lmt,
 QByteArray SabrMediaCache::get(const QString &videoId, int itag, quint64 lmt,
                                int seq) const
 {
+    nt::GuiPhaseScope phase("cache::get");
     if (!isSafeId(videoId) || itag <= 0 || seq <= 0)
         return QByteArray();
     const QString path = filePath(videoId, itag, lmt, seq);
@@ -74,6 +77,7 @@ QByteArray SabrMediaCache::get(const QString &videoId, int itag, quint64 lmt,
 void SabrMediaCache::put(const QString &videoId, int itag, quint64 lmt, int seq,
                          const QByteArray &data)
 {
+    nt::GuiPhaseScope phase("cache::put");
     if (!isSafeId(videoId) || itag <= 0 || seq <= 0 || data.isEmpty()
         || data.size() > m_maxBytes)
         return;

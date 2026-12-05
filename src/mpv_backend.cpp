@@ -22,6 +22,7 @@
 
 #include "debug.h"
 #include "models.h"
+#include "stall_watchdog.h"
 
 static void *getProcAddress(void *ctx, const char *name)
 {
@@ -358,6 +359,7 @@ void MpvBackend::renderGL(int fbo, int width, int height)
 {
     if (!m_rctx)
         return;
+    nt::GuiPhaseScope phase("mpv::render");
     mpv_opengl_fbo mpfbo{ fbo, width, height, 0 };
     int flipY = 1;
     mpv_render_param params[] = {
@@ -698,6 +700,7 @@ void MpvBackend::pollEvents()
 {
     if (!m_mpv)
         return;
+    nt::GuiPhaseScope phase("mpv::events");
     while (true) {
         mpv_event *event = mpv_wait_event(m_mpv, 0);
         if (event->event_id == MPV_EVENT_NONE)

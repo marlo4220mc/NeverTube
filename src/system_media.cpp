@@ -134,6 +134,7 @@ struct nt::SystemMediaData
     bool canNext = false;
     bool canPrevious = false;
     bool canSeek = false;
+    bool available = false;
     quintptr windowHandle = 0;
     // Identity of the current track. Bumped when the video really changes, so
     // that a client knows the progress bar has to start over.
@@ -255,6 +256,7 @@ void nt::SystemMediaControls::setPosition(qint64 positionMs, qint64 durationMs)
     smPushPosition(d, false);
 }
 
+
 void nt::SystemMediaControls::setVolume(double percent)
 {
     const double clean = qMax(0.0, percent);
@@ -336,6 +338,33 @@ void notifyProperties(SystemMediaData *data, const QVariantMap &changed)
 }
 
 } // namespace
+
+void nt::SystemMediaControls::setAvailable(bool available)
+{
+    if (d->available == available)
+        return;
+    d->available = available;
+#if defined(Q_OS_LINUX) && defined(NEVERTUBE_HAVE_DBUS)
+    if (d->busOwned) {
+        QVariantMap changed;
+        changed.insert(QStringLiteral("CanPlay"), available);
+        changed.insert(QStringLiteral("CanPause"), available);
+        changed.insert(QStringLiteral("CanControl"), available);
+        notifyProperties(d, changed);
+    }
+#elif defined(_WIN32) && defined(NEVERTUBE_WIN_SMTC)
+    if (d->smtcReady) {
+        try {
+            d->controls.IsEnabled(available);
+            d->controls.IsPlayEnabled(available);
+            d->controls.IsPauseEnabled(available);
+            d->controls.IsStopEnabled(available);
+        } catch (winrt::hresult_error const &) {
+        }
+    }
+#endif
+}
+
 
 // --- org.mpris.MediaPlayer2 (identity, and "come to the front") -----------
 class MprisRootAdaptor : public QDBusAbstractAdaptor
@@ -448,49 +477,51 @@ public:
     double maximumRate() const { return 1.0; }
     bool canGoNext() const { return m_data->canNext; }
     bool canGoPrevious() const { return m_data->canPrevious; }
-    bool canPlay() const { return true; }
-    bool canPause() const { return true; }
+    bool canPlay() const { return m_data->available; }
+    bool canPause() const { return m_data->available; }
     bool canSeek() const { return m_data->canSeek; }
-    bool canControl() const { return true; }
+    bool canControl() const { return m_data->available; }
 
 public slots:
     void Next()
     {
-        if (!m_data->canNext || !m_data->owner)
+        if (!m_data->available || !m_data->canNext || !m_data->owner)
             return;
         m_data->owner->nextRequested();
     }
     void Previous()
     {
-        if (!m_data->canPrevious || !m_data->owner)
+        if (!m_data->available || !m_data->canPrevious || !m_data->owner)
             return;
         m_data->owner->previousRequested();
     }
     void Pause()
     {
-        if (m_data->status != MediaPlayback::Playing || !m_data->owner)
+        if (!m_data->available || m_data->status != MediaPlayback::Playing
+            || !m_data->owner)
             return;
         m_data->owner->pauseRequested();
     }
     void PlayPause()
     {
-        if (m_data->owner)
+        if (m_data->available && m_data->owner)
             m_data->owner->playPauseRequested();
     }
     void Stop()
     {
-        if (m_data->owner)
+        if (m_data->available && m_data->owner)
             m_data->owner->stopRequested();
     }
     void Play()
     {
-        if (m_data->status == MediaPlayback::Playing || !m_data->owner)
+        if (!m_data->available || m_data->status == MediaPlayback::Playing
+            || !m_data->owner)
             return;
         m_data->owner->playRequested();
     }
     void Seek(qlonglong offset)
     {
-        if (!m_data->canSeek || !m_data->owner)
+        if (!m_data->available || !m_data->canSeek || !m_data->owner)
             return;
         const qint64 offsetMs = offset / 1000;
         m_data->owner->seekRelativeRequested(offsetMs);
@@ -500,7 +531,8 @@ public slots:
     {
         // The track id has to match the one we advertised, or the request is
         // for a video that is no longer playing.
-        if (!m_data->owner || trackId.path() != m_data->trackPath())
+        if (!m_data->available || !m_data->owner
+            || trackId.path() != m_data->trackPath())
             return;
         const qint64 ms = qMax<qint64>(0, position / 1000);
         m_data->owner->seekRequested(ms);
@@ -627,6 +659,9 @@ void smPushCapabilities(SystemMediaData *data)
     changed.insert(QStringLiteral("CanGoNext"), data->canNext);
     changed.insert(QStringLiteral("CanGoPrevious"), data->canPrevious);
     changed.insert(QStringLiteral("CanSeek"), data->canSeek);
+    changed.insert(QStringLiteral("CanPlay"), data->available);
+    changed.insert(QStringLiteral("CanPause"), data->available);
+    changed.insert(QStringLiteral("CanControl"), data->available);
     notifyProperties(data, changed);
 }
 
@@ -735,7 +770,7 @@ void smAttachWindow(SystemMediaData *data, quintptr windowHandle)
                     data->owner,
                     [data, button]() {
                         SystemMediaControls *owner = data->owner;
-                        if (!owner)
+                        if (!owner || !data->available)
                             return;
                         switch (button) {
                         case SystemMediaTransportControlsButton::Play:
@@ -846,6 +881,10 @@ void smPushCapabilities(SystemMediaData *data)
     try {
         data->controls.IsNextEnabled(data->canNext);
         data->controls.IsPreviousEnabled(data->canPrevious);
+        data->controls.IsEnabled(data->available);
+        data->controls.IsPlayEnabled(data->available);
+        data->controls.IsPauseEnabled(data->available);
+        data->controls.IsStopEnabled(data->available);
     } catch (winrt::hresult_error const &) {
     }
 }

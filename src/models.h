@@ -218,33 +218,6 @@ inline QString shortsShareUrl(const QString &videoId)
     return QStringLiteral("https://www.youtube.com/shorts/") + videoId;
 }
 
-// Window of feed indices drawn by the Shorts progress bar when the reel
-// sequence is longer than the maximum number of segments that fit on screen.
-struct ShortsProgressWindow
-{
-    int first = 0;
-    int count = 0;
-};
-
-// Pure layout decision of the Shorts progress bar (see shorts_progress_bar.h):
-// the whole sequence when it fits, otherwise a maxSegments-wide window centered
-// on the current Short. Kept free of Qt widgets so it can be checked offline.
-inline ShortsProgressWindow shortsProgressWindow(int total, int current,
-                                                 int maxSegments)
-{
-    ShortsProgressWindow w;
-    if (total <= 0 || maxSegments <= 0)
-        return w;
-    if (total <= maxSegments) {
-        w.first = 0;
-        w.count = total;
-        return w;
-    }
-    w.count = maxSegments;
-    w.first = qBound(0, current - maxSegments / 2, total - maxSegments);
-    return w;
-}
-
 // Which gesture a completed press/release pair over the Shorts video is,
 // decided when the click ends so the drag can win over the tap. Precedence is
 // hold (paused while held) > scrub (horizontal drag) > double tap (Me gusta) >
@@ -262,19 +235,6 @@ inline ShortsGestureOutcome shortsGestureOutcome(bool holdFired, bool scrubbed,
     if (doubleClick)
         return ShortsGestureOutcome::DoubleTap;
     return ShortsGestureOutcome::Tap;
-}
-
-// Leaving the Player page: the Shorts TAB feed (shortsFeed) is KEPT — paused
-// if it was playing, left resolving otherwise — so returning to the tab
-// resumes the same Short (MainWindow's page-change handler + startShortsFeed's
-// resume path). Any other Shorts surface (a channel Short, shortsFeed false)
-// is released as before: it has no resume path and no mini player. A normal
-// video returns false and keeps playing in the mini player. Pure so
-// --selftest-shorts-session can pin it without a window.
-inline bool shortsKeepsFeedOnLeave(bool leavingPlayerPage, bool shortsFeed,
-                                   bool shortsSession)
-{
-    return leavingPlayerPage && shortsFeed && shortsSession;
 }
 
 // Whether a feed entry must be dropped before it reaches the queue because the

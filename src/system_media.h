@@ -100,6 +100,7 @@ public:
     void setTrack(const QString &title, const QString &artist,
                   const QString &artUrl, qint64 durationMs);
     void setStatus(MediaPlayback status);
+    void setAvailable(bool available);
     // Position and duration (for the system's progress bar and for the
     // Position property). It is called on every position tick, so the Windows
     // side refreshes its timeline at most once every few seconds.

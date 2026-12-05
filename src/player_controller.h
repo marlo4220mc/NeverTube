@@ -32,6 +32,10 @@ public:
                    qlonglong startPositionMs = 0);
     void setShortsSession(bool enabled);
     bool shortsSession() const { return m_shortsSession; }
+    // True when what is playing is a local file (a download): its queue item
+    // has no YouTube id to re-resolve, so it is not saved/restored across the
+    // Shorts tab.
+    bool isLocalFile() const { return m_isLocalFile; }
     void setShortsLoading(bool loading);
     void setShortsPrevAvailable(bool available);
     void setCurrentPlayerParams(const QString &playerParams);

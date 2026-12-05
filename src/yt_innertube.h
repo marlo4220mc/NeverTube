@@ -493,6 +493,9 @@ private:
     // Last resort of the reel_item_watch path: re-issues the request through
     // /player (once) so a Short still plays if the reel endpoint misbehaves.
     void reelWatchFallback(const QString &reason);
+    // Terminal /player failure: if the video came from a Shorts reel, retry
+    // ONCE through the native reel/reel_item_watch call before failing.
+    void retryViaReelOrFail(const QString &reason);
     void handleMaster(bool ok, const QString &error, const QByteArray &body);
     void fail(const QString &reason);
     QVector<VideoInfo> parseRelated(const QJsonObject &root) const;
@@ -676,6 +679,9 @@ private:
     QString m_prefetchReelWatchParams;
     int m_prefetchMaxHeight = 1080;
     bool m_prefetchPreferAv1 = false;
+    // When the prefetch POST/GET was launched: the response handlers log the
+    // elapsed time so a slow endpoint can be told apart from a GUI stall.
+    qint64 m_prefetchStartMs = 0;
 
     // Current /player request hint from a Shorts reelWatchEndpoint. Empty for
     // regular videos; not persisted in the per-video stream cache.
@@ -687,6 +693,10 @@ private:
     // True once the native reel/reel_item_watch attempt of this flight fell
     // back to /player, so a second failure cannot loop into the reel path.
     bool m_reelWatchFellBack = false;
+    // True once the active /player attempt of this flight already fell back to
+    // the native reel/reel_item_watch call, so a reel failure cannot bounce
+    // back into the client cascade.
+    bool m_reelWatchTried = false;
 
     // Async sidx fetch state for active player resolution.
     bool m_sidxInFlight = false;

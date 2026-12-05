@@ -106,6 +106,8 @@ add_executable(nevertube
   src/player_selftest.cpp
   src/player_selftest.h
   src/debug.h
+  src/stall_watchdog.cpp
+  src/stall_watchdog.h
   src/yt.cpp
   src/yt.h
   src/yt_innertube.cpp

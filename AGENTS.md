@@ -470,6 +470,13 @@ all inside `m_ctrlBar` (`#playerOverlay`):
 [play][prev][next][shuffle][repeat]  0:00 ──●──  3:21 │ [mute] ──●── │ [CC][playlist][gear][fs]
 ```
 
+- **In Shorts mode the bar is NOT shown.** `setShortsMode(true)` hides
+  `m_ctrlBar` (and closes the quality menu) on entering and
+  `showOverlayControls()` early-returns before showing it while `m_shortsMode`
+  is set: the only thing the overlay keeps over the vertical video is the
+  **Volver** link, so leaving the Shorts surface is never a trap. A tap
+  (play/pause) and the side column are the Shorts transport, like the phone app.
+
 - **"Anterior" has YouTube's behavior** (`PlayerController::previous()`):
   if the current video is advanced more than `kPrevRestartThreshold` (5 s, the same
   order as the keyboard seek step), the button **restarts** the
@@ -1206,17 +1213,20 @@ ignorance).
 Shorts play only on their own vertical surface, like in the phone app. A
 Short is **never** detached to the mini player and is **never** published to
 the OS media controls (MPRIS/SMTC, hardware media keys, Bluetooth
-headphones). Leaving the **Shorts tab** while its reel is playing *pauses* it
-(never stops it), and returning to the tab resumes the same Short
-(`MainWindow`'s stack page-change handler + the `resume` branch of
-`startShortsFeed`, gated by the pure `shortsKeepsFeedOnLeave()` in
-`src/models.h`); a reel abandoned while it was still resolving is paused the
-moment the stream arrives (the `phaseChanged` handler), so it never plays with
-no visible surface. A Short opened explicitly from a channel has no resume path
-and no mini player, so it is released (`resetShortsState()` + `stop()`) like
-before. The background-session ban is the pure
-`videoKeepsBackgroundSession(shortsSession)` in `src/models.h`, used by
-`MainWindow::updateMiniPlayer`, by the stack page-change handler and by
+headphones). Leaving the **Shorts tab** *stops* the reel: it stops with its
+surface (the `MainWindow` stack page-change handler calls `resetShortsState()`
++ `PlayerController::stop()`). A normal video that was playing when Shorts was
+entered is **remembered** (queue, index and position saved by
+`MainWindow::rememberNormalPlaybackForShorts()` before the `stop()` in
+`startShortsFeed`/`refreshShortsFeed`), and leaving Shorts re-resolves it
+through `playQueue()` stopped in the mini player
+(`restoreNormalPlaybackFromShorts()`); a `phaseChanged` handler pauses it the
+moment its stream arrives, pinned to the restored id so a stale flag never
+pauses an unrelated playback. An explicit open (or a channel Short) drops that
+save (`forgetShortsRestore()`). A Short opened explicitly from a channel has no
+mini player either, so it is released the same way. The background-session ban
+is the pure `videoKeepsBackgroundSession(shortsSession)` in `src/models.h`, used
+by `MainWindow::updateMiniPlayer`, by the stack page-change handler and by
 `updateSystemMedia` (which publishes an empty track with status `Stopped` and
 the transport disabled while the session is a Shorts one). The mini player
 visibility formula is `miniPlayerShouldShow()` in `mainwindow.cpp`. All are
@@ -1249,15 +1259,7 @@ Every page that arrives is filtered before it reaches the queue by the pure
 `shortsEntryHidden()` in `models.h`. `--selftest-shorts-session` covers the
 filter and the advance, including "Ocultar canal" over several queued Shorts.
 
-A thin **segmented progress bar** (`nt::ShortsProgressBar`,
-`src/ui/pages/shorts_progress_bar.h`) runs across the top of the video: one
-segment per Short of the reel sequence, the previous ones filled in the accent
-and the current one filled up to its playback fraction, like the phone app's
-`ShortsPlayerProgressPresenter`. When the feed is longer than 100 Shorts the
-bar draws a 100-segment window centered on the current one (pure
-`shortsProgressWindow()` in `models.h`), so a very long reel never turns the
-segments into sub-pixel slivers. The bar is click-through and takes no mouse
-events. **Gestures** (desktop mouse; precedence hold > scrub > double tap >
+**Gestures** (desktop mouse; precedence hold > scrub > double tap >
 tap, pure `shortsGestureOutcome()` in `models.h`): pressing the video arms all
 three at once and the outcome is decided on **release**, so the drag wins over
 the tap. A press that rests still for 500 ms (`kShortsHoldMs`) is a **hold**:
@@ -3230,6 +3232,11 @@ accumulated frames.
   activating the queue; if it is activated first, `updateMiniPlayer` sees "playing
   outside Player" and hooks/unhooks the mini for one frame (flicker when
   opening a video).
+- **Shorts round-trip**: entering the Shorts tab saves the normal playback
+  (`rememberNormalPlaybackForShorts()`) and leaving it re-resolves that queue
+  stopped in the mini player (`restoreNormalPlaybackFromShorts()`), so the mini
+  player keeps its video, position and "up next" instead of going blank. See
+  *Shorts playback surface* for the guards and the pinned pause.
 - `PlayerContainer` (previously in an anonymous namespace) lives in `watch_page.cpp` at global scope
   only so it can be referenced from `WatchPage` (member `m_playerContainer`).
 

@@ -35,7 +35,6 @@ class QSlider;
 class VideoListView;
 class CommentList;
 
-namespace nt { class ShortsProgressBar; }
 class PlayerContainer;
 
 class WatchPage : public QWidget
@@ -171,9 +170,6 @@ private:
     void updateShortsInfo();
     // Places the Shorts chrome over the player area (the scroll can move it).
     void positionShortsChrome();
-    // Pushes the reel sequence position (total, index, playback fraction) to
-    // the segmented Shorts progress bar and shows/hides it.
-    void updateShortsProgress();
     // True when the Shorts scrubbed-preview bubble must follow a horizontal
     // drag on the video (Shorts surface, media loaded and not covered).
     bool shortsScrubEnabled() const;
@@ -390,6 +386,13 @@ private:
     // Current text of the cover (restored after leaving fullscreen).
     QString m_shortsStatusText;
     QWidget *m_shortsInfo = nullptr;
+    // Last signature applied to the Shorts info block by updateShortsInfo().
+    // That function is reachable from a dozen places and a Short advance
+    // triggers several of them; when nothing that changes the output did
+    // change, the decoration (avatar, icons, unpolish/polish, texts, layout)
+    // is skipped. Cleared when the block is not shown, so re-entering Shorts
+    // still re-decorates.
+    QByteArray m_shortsInfoSig;
     QPushButton *m_shortsChannelBtn = nullptr;
     QLabel *m_shortsTitle = nullptr;
     QLabel *m_shortsMeta = nullptr;
@@ -407,8 +410,6 @@ private:
     QWidget *m_shortsBusy = nullptr;
     QLabel *m_shortsBusyText = nullptr;
     QPushButton *m_shortsRetryBtn = nullptr;
-    // Segmented progress bar over the reel sequence (ShortsPlayerProgressPresenter).
-    nt::ShortsProgressBar *m_shortsProgress = nullptr;
     // Scrubbed-preview bubble: a pill with the time the drag points at
     // (ReelScrubbedPreviewView). Armed on a press over the video, it turns into
     // a real scrub once the drag moves horizontally enough; a press that never

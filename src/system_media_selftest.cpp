@@ -97,6 +97,7 @@ void liveChecks(bool &ok)
     controls.setTrack(QStringLiteral("Un video de prueba"),
                       QStringLiteral("Un canal de prueba"),
                       QString(), 90000);
+    controls.setAvailable(true);
     controls.setStatus(nt::MediaPlayback::Playing);
     controls.setCapabilities(true, false, true);
 
@@ -117,6 +118,10 @@ void liveChecks(bool &ok)
           "CanGoPrevious refleja el estado del reproductor");
     check(props.value(QStringLiteral("CanSeek")).toBool(),
           "CanSeek refleja el estado del reproductor");
+    check(props.value(QStringLiteral("CanPlay")).toBool()
+              && props.value(QStringLiteral("CanPause")).toBool()
+              && props.value(QStringLiteral("CanControl")).toBool(),
+          "CanPlay/CanPause/CanControl están activos con vídeo");
 
     const QVariantMap metadata =
         qdbus_cast<QVariantMap>(props.value(QStringLiteral("Metadata")));
@@ -144,11 +149,18 @@ void liveChecks(bool &ok)
     // Stopped: the state the widgets draw when nothing is playing.
     controls.setStatus(nt::MediaPlayback::Stopped);
     controls.setTrack(QString(), QString(), QString(), 0);
+    controls.setAvailable(false);
     const QDBusMessage reply2 = waitFor(bus.asyncCall(getAll), 3000);
     const QVariantMap props2 = qdbus_cast<QVariantMap>(reply2.arguments().value(0));
     check(props2.value(QStringLiteral("PlaybackStatus")).toString()
               == QLatin1String("Stopped"),
           "PlaybackStatus pasa a 'Stopped'");
+    const QVariantMap playerProps2 =
+        qdbus_cast<QVariantMap>(waitFor(bus.asyncCall(getAll), 3000).arguments().value(0));
+    check(!playerProps2.value(QStringLiteral("CanPlay")).toBool()
+              && !playerProps2.value(QStringLiteral("CanPause")).toBool()
+              && !playerProps2.value(QStringLiteral("CanControl")).toBool(),
+          "el transporte se retira al limpiar la sesión multimedia");
     const QVariantMap metadata2 =
         qdbus_cast<QVariantMap>(props2.value(QStringLiteral("Metadata")));
     check(metadata2.value(QStringLiteral("xesam:title")).toString()

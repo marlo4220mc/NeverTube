@@ -31,6 +31,7 @@
 #include <utility>
 
 #include "debug.h"
+#include "stall_watchdog.h"
 
 #include "i18n.h"
 #include "sabr/proto_wire.h"
@@ -746,10 +747,10 @@ private:
             return;
         if (m_queue.isEmpty())
             return;
+        nt::GuiPhaseScope phase("https::pump");
         m_request = m_queue.dequeue();
         m_inFlight = true;
-        m_response.clear();
-        m_responseHeaderSize = -1;
+        resetResponseState();
         m_timeout->setInterval(m_request.timeoutMs);
         m_timeout->start();
 
@@ -861,20 +862,24 @@ private:
     {
         if (current != m_socket || !m_inFlight)
             return;
+        nt::GuiPhaseScope phase("https::onReadyRead");
         m_response += m_socket->readAll();
         if (m_responseHeaderSize < 0) {
             const int headerEnd = m_response.indexOf("\r\n\r\n");
-            if (headerEnd >= 0)
+            if (headerEnd >= 0) {
                 m_responseHeaderSize = headerEnd + 4;
+                m_chunkPos = m_responseHeaderSize;
+            }
         }
         if (m_responseHeaderSize < 0)
             return;
         const QByteArray head = m_response.left(m_responseHeaderSize);
         if (headerHasToken(head, QByteArrayLiteral("transfer-encoding"),
                            QByteArrayLiteral("chunked"))) {
-            QByteArray decoded;
-            if (tryDechunkComplete(m_response, m_responseHeaderSize, &decoded))
-                finishWithBody(head, decoded, /*canKeepAlive=*/true);
+            if (dechunkIncremental()) {
+                QByteArray body = m_decodedBody;
+                finishWithBody(head, body, /*canKeepAlive=*/true);
+            }
             return;
         }
         const qint64 contentLength = parseContentLengthHeader(head);
@@ -885,6 +890,82 @@ private:
                                           int(contentLength)),
                            /*canKeepAlive=*/true);
         }
+    }
+
+    // Incremental decoder for "transfer-encoding: chunked" responses. It only
+    // consumes bytes that arrived since the previous call and appends them to
+    // m_decodedBody, so a multi-megabyte body delivered over many readyRead
+    // callbacks costs O(n) rather than re-decoding the whole buffer each time
+    // (the previous O(n^2) behaviour could block the GUI thread for seconds).
+    // Returns true once the terminating 0-size chunk (and any trailers) is
+    // complete.
+    bool dechunkIncremental()
+    {
+        while (!m_chunkDone) {
+            if (m_chunkRemaining < 0) {
+                const int eol = m_response.indexOf('\n', m_chunkPos);
+                if (eol < 0)
+                    return false;
+                int sizeEnd = eol;
+                if (sizeEnd > m_chunkPos && m_response.at(sizeEnd - 1) == '\r')
+                    --sizeEnd;
+                const int ext = m_response.indexOf(';', m_chunkPos);
+                if (ext >= m_chunkPos && ext < sizeEnd)
+                    sizeEnd = ext;
+                bool ok = false;
+                const int sz =
+                    m_response.mid(m_chunkPos, sizeEnd - m_chunkPos)
+                        .trimmed()
+                        .toInt(&ok, 16);
+                if (!ok || sz < 0) {
+                    // Malformed chunk header: stop and let finish() use what
+                    // has been decoded so far.
+                    m_chunkDone = true;
+                    return true;
+                }
+                const int afterLine = eol + 1;
+                if (sz == 0) {
+                    if (afterLine >= m_response.size())
+                        return false;
+                    if (m_response.at(afterLine) == '\n'
+                        || (afterLine + 1 < m_response.size()
+                            && m_response.at(afterLine) == '\r'
+                            && m_response.at(afterLine + 1) == '\n')
+                        || m_response.indexOf("\r\n\r\n", afterLine) >= 0
+                        || m_response.indexOf("\n\n", afterLine) >= 0) {
+                        m_chunkDone = true;
+                        return true;
+                    }
+                    return false;
+                }
+                m_chunkRemaining = sz;
+                m_chunkPos = afterLine;
+            }
+
+            if (m_chunkRemaining > 0) {
+                const int avail = m_response.size() - m_chunkPos;
+                if (avail <= 0)
+                    return false;
+                const int take = qMin(avail, m_chunkRemaining);
+                m_decodedBody.append(m_response.constData() + m_chunkPos, take);
+                m_chunkPos += take;
+                m_chunkRemaining -= take;
+            }
+
+            if (m_chunkRemaining == 0) {
+                if (m_chunkPos >= m_response.size())
+                    return false;
+                if (m_response.at(m_chunkPos) == '\r') {
+                    if (m_chunkPos + 1 >= m_response.size())
+                        return false;
+                    m_chunkPos += 2;
+                } else if (m_response.at(m_chunkPos) == '\n') {
+                    m_chunkPos += 1;
+                }
+                m_chunkRemaining = -1;
+            }
+        }
+        return m_chunkDone;
     }
 
     void onDisconnected(const QSslSocket *current)
@@ -938,11 +1019,25 @@ private:
             return;
         }
         const QByteArray head = m_response.left(m_responseHeaderSize);
-        QByteArray body = m_response.mid(m_responseHeaderSize);
         if (headerHasToken(head, QByteArrayLiteral("transfer-encoding"),
-                           QByteArrayLiteral("chunked")))
-            body = dechunkBody(body);
+                           QByteArrayLiteral("chunked"))) {
+            dechunkIncremental();
+            QByteArray body = m_decodedBody;
+            finishWithBody(head, body, /*canKeepAlive=*/false);
+            return;
+        }
+        QByteArray body = m_response.mid(m_responseHeaderSize);
         finishWithBody(head, body, /*canKeepAlive=*/false);
+    }
+
+    void resetResponseState()
+    {
+        m_response.clear();
+        m_responseHeaderSize = -1;
+        m_chunkPos = 0;
+        m_chunkRemaining = -1;
+        m_chunkDone = false;
+        m_decodedBody.clear();
     }
 
     void finishWithBody(const QByteArray &head, const QByteArray &body,
@@ -960,8 +1055,7 @@ private:
             m_inFlight = false;
             m_result = nullptr;
             m_error = nullptr;
-            m_response.clear();
-            m_responseHeaderSize = -1;
+            resetResponseState();
             m_reusedSocket = false;
         } else {
             reset(nullptr);
@@ -1047,6 +1141,11 @@ private:
     HttpRequest m_request;
     QByteArray m_response;
     int m_responseHeaderSize = -1;
+    // Incremental transfer-encoding: chunked decode state.
+    int m_chunkPos = 0;
+    int m_chunkRemaining = -1;
+    bool m_chunkDone = false;
+    QByteArray m_decodedBody;
     QByteArray m_keepAliveHost;
     bool m_reusedSocket = false;
     QString m_visitorData;
@@ -1212,6 +1311,7 @@ void Innertube::fetchHls(const QString &videoId, int preferredClient,
     m_flightPlayerParams = playerParams;
     m_flightReelWatchParams = reelWatchParams;
     m_reelWatchFellBack = false;
+    m_reelWatchTried = false;
     m_hlsInFlight = true;
     mMasterInFlight = false;
     m_sidxInFlight = false;
@@ -1225,10 +1325,13 @@ void Innertube::fetchHls(const QString &videoId, int preferredClient,
     m_hlsStartMs = QDateTime::currentMSecsSinceEpoch();
 
     // Coalesce with an in-flight prefetch for the exact same videoId if its
-    // /player response has not arrived yet.
+    // /player response has not arrived yet. Shorts prefetch through
+    // reel/reel_item_watch, which takes seconds: waiting for it was the 3-5 s
+    // freeze on every swipe, so that lane is never awaited (its result still
+    // lands in the cache and is served by serveCachedHls when it wins).
     if (!forceRefresh && m_prefetchInFlight && m_prefetchVideoId == videoId
         && m_prefetchPlayerParams == playerParams
-        && m_prefetchReelWatchParams == reelWatchParams
+        && m_prefetchReelWatchParams.isEmpty()
         && !m_hlsCache.contains(videoId)) {
         m_waitingPrefetch = true;
         NT_DEBUG("E2E innertube fetchHls coalesce prefetch id=%s\n",
@@ -1575,6 +1678,7 @@ void Innertube::prefetchPlayer(const QString &videoId, int maxHeight,
     m_prefetchReelWatchParams = reelWatchParams;
     m_prefetchMaxHeight = maxHeight;
     m_prefetchPreferAv1 = preferAv1;
+    m_prefetchStartMs = QDateTime::currentMSecsSinceEpoch();
     NT_DEBUG("E2E innertube prefetch start id=%s maxH=%d av1=%d reel=%d\n",
              videoId.toUtf8().constData(), maxHeight, preferAv1 ? 1 : 0,
              reelWatchParams.isEmpty() ? 0 : 1);
@@ -1664,6 +1768,12 @@ void Innertube::handlePrefetchPlayer(const QString &videoId, int maxHeight,
         || m_prefetchPlayerParams != playerParams
         || m_prefetchReelWatchParams != reelWatchParams)
         return;
+    nt::GuiPhaseScope phase("prefetch::player");
+    NT_DEBUG("E2E innertube prefetch player resp id=%s ok=%d ms=%lld bytes=%d\n",
+             videoId.toUtf8().constData(), ok ? 1 : 0,
+             static_cast<long long>(QDateTime::currentMSecsSinceEpoch()
+                                    - m_prefetchStartMs),
+             body.size());
 
     auto fallbackWaiting = [this, videoId, playerParams]() {
         m_prefetchInFlight = false;
@@ -1720,6 +1830,12 @@ void Innertube::handlePrefetchReelItemWatch(
         || m_prefetchPlayerParams != playerParams
         || m_prefetchReelWatchParams != reelWatchParams)
         return;
+    nt::GuiPhaseScope phase("prefetch::reel");
+    NT_DEBUG("E2E innertube prefetch reel resp id=%s ok=%d ms=%lld bytes=%d\n",
+             videoId.toUtf8().constData(), ok ? 1 : 0,
+             static_cast<long long>(QDateTime::currentMSecsSinceEpoch()
+                                    - m_prefetchStartMs),
+             body.size());
 
     QJsonObject root;
     QJsonObject pr;
@@ -6737,12 +6853,11 @@ void Innertube::requestPlayer()
     abortHedge();
     if (!m_hlsInFlight)
         m_hlsInFlight = true; // ensure single-flight if entered via visitor
-    // Shorts: the native per-item call first; /player only as its fallback or
-    // for regular videos.
-    if (!m_flightReelWatchParams.isEmpty() && !m_reelWatchFellBack) {
-        requestReelItemWatch();
-        return;
-    }
+    // Fast lane first for EVERY video, Shorts included: /player answers in
+    // ~250 ms while reel/reel_item_watch needs 3-5 s, which used to freeze each
+    // swipe. A Short that /player cannot resolve falls back ONCE to the native
+    // call (retryViaReelOrFail); the isolated prefetch lane still warms the
+    // reel cache for the next Short.
     m_http->setResult([this](int status, const QByteArray &body) {
         handlePlayer(status == 200, QString(), body);
     });
@@ -6858,7 +6973,8 @@ void Innertube::handlePlayer(bool ok, const QString &error, const QByteArray &bo
 {
     abortHedge();
     if (!ok) {
-        fail(error.isEmpty() ? QStringLiteral("player HTTP err") : error);
+        retryViaReelOrFail(error.isEmpty() ? QStringLiteral("player HTTP err")
+                                           : error);
         return;
     }
     QJsonObject jsonRoot;
@@ -6900,9 +7016,10 @@ void Innertube::handlePlayer(bool ok, const QString &error, const QByteArray &bo
             requestPlayer();
             return;
         }
-        fail(reason.isEmpty()
-                 ? QStringLiteral("player status=%1").arg(status)
-                 : QStringLiteral("player status=%1: %2").arg(status, reason));
+        retryViaReelOrFail(
+            reason.isEmpty()
+                ? QStringLiteral("player status=%1").arg(status)
+                : QStringLiteral("player status=%1: %2").arg(status, reason));
         return;
     }
 
@@ -6922,7 +7039,7 @@ void Innertube::handlePlayer(bool ok, const QString &error, const QByteArray &bo
             requestPlayer();
             return;
         }
-        fail(nt::tr("error.playerInvalid"));
+        retryViaReelOrFail(nt::tr("error.playerInvalid"));
         return;
     }
 
@@ -6941,7 +7058,7 @@ void Innertube::handlePlayer(bool ok, const QString &error, const QByteArray &bo
             requestPlayer();
             return;
         }
-        fail(nt::tr("error.hlsMissing"));
+        retryViaReelOrFail(nt::tr("error.hlsMissing"));
         return;
     }
     processPlayerRoot(root);
@@ -7077,7 +7194,9 @@ void Innertube::handleReelItemWatch(bool ok, const QString &error,
 
 void Innertube::reelWatchFallback(const QString &reason)
 {
-    if (m_reelWatchFellBack) {
+    // When the reel call was itself the fallback of an exhausted /player
+    // cascade, bouncing back to /player would repeat the same clients: fail.
+    if (m_reelWatchFellBack || m_reelWatchTried) {
         fail(reason.isEmpty() ? QStringLiteral("reel_item_watch") : reason);
         return;
     }
@@ -7087,6 +7206,22 @@ void Innertube::reelWatchFallback(const QString &reason)
     NT_DEBUG("E2E innertube reel_item_watch -> /player (%s)\n",
              reason.toUtf8().constData());
     requestPlayer();
+}
+
+void Innertube::retryViaReelOrFail(const QString &reason)
+{
+    // Compatibility net for Shorts: /player is the fast lane, but if none of
+    // its clients returns an HLS manifest the native reel/reel_item_watch call
+    // (IOS) still can. Once only, so a failing reel cannot loop into /player.
+    if (!m_flightReelWatchParams.isEmpty() && !m_reelWatchTried) {
+        m_reelWatchTried = true;
+        m_retryingVisitor = false;
+        NT_DEBUG("E2E innertube /player -> reel_item_watch (%s)\n",
+                 reason.toUtf8().constData());
+        requestReelItemWatch();
+        return;
+    }
+    fail(reason);
 }
 
 void Innertube::handleMaster(bool ok, const QString &error,
@@ -7135,6 +7270,7 @@ void Innertube::fail(const QString &reason)
     m_flightPlayerParams.clear();
     m_flightReelWatchParams.clear();
     m_reelWatchFellBack = false;
+    m_reelWatchTried = false;
     NT_DEBUG("E2E innertube failed id=%s reason=%s\n", id.toUtf8().constData(),
              reason.toUtf8().constData());
     emit failed(id, reason);

@@ -22,6 +22,7 @@
 #include "i18n.h"
 #include "player_selftest.h"
 #include "ffmpeg_selftest.h"
+#include "stall_watchdog.h"
 #include "ui/video_list_view.h"
 #include "ui/thumbnail_cache.h"
 #include "ui/pages/search_page.h"
@@ -1208,6 +1209,10 @@ int main(int argc, char *argv[])
 
     MainWindow window;
     window.show();
+    // Diagnostics: with NEVERTUBE_DEBUG=1 a watchdog thread reports GUI-thread
+    // stalls (phase + kernel wait channel + backtrace) instead of only showing
+    // them as a silent hole in the log. Inert in a normal run.
+    nt::startStallWatchdog();
     QObject::connect(&instance, &SingleInstance::argumentsReceived, &window,
                      [&window](const QStringList &a) {
                          // With the app already open: the window comes to the

@@ -3,6 +3,7 @@
 
 #include <QElapsedTimer>
 #include <QOpenGLWidget>
+#include <QPaintEvent>
 #include <QTimer>
 
 #include "playback_backend.h"
@@ -107,6 +108,10 @@ signals:
 protected:
     void initializeGL() override;
     void paintGL() override;
+    // Wraps the whole GL paint (paintGL + the compositor swap inside the Qt
+    // base class) in a watchdog phase: a blocking eglSwapBuffers must show up
+    // as "widget::paint" and not as an anonymous event-loop stall.
+    void paintEvent(QPaintEvent *event) override;
 
 private slots:
     // Backend ::frameReady: there is a new frame (or state change) to paint.

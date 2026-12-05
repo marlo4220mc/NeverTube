@@ -14,6 +14,7 @@
 #include "debug.h"
 #include "i18n.h"
 #include "models.h"
+#include "stall_watchdog.h"
 #include "playback_backend.h"
 
 // Playback time with no active audio track that declares the stream gated
@@ -135,6 +136,12 @@ void PlayerWidget::initializeGL()
     // onFrameReady() forces QWidget::update(). No repaint poll: at rest
     // (pause, buffering, covered) nothing repaints. Replaces the old 33 ms
     // timer, redundant since the event path exists.
+}
+
+void PlayerWidget::paintEvent(QPaintEvent *event)
+{
+    nt::GuiPhaseScope phase("widget::paint");
+    QOpenGLWidget::paintEvent(event);
 }
 
 void PlayerWidget::paintGL()
@@ -286,6 +293,7 @@ void PlayerWidget::setInitialBufferSecs(double secs)
 
 void PlayerWidget::onFrameReady()
 {
+    nt::GuiPhaseScope phase("widget::frameReady");
     m_backend->pollEvents();
     update();
 }
