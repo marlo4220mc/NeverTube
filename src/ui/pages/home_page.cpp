@@ -201,16 +201,17 @@ HomePage::HomePage(Yt *yt, SubscriptionsRepo *subs, HistoryRepo *history,
     bodyLayout->addWidget(m_homeTitle);
     bodyLayout->addWidget(m_homeGrid);
 
-    // Keep the original Home priority: personalized/local content first,
-    // YouTube recommendations after it. The chips belong to the YouTube
-    // block, so they move together with "Para ti" below subscriptions.
+    // Personalized/local content stays first. The two navigation chips are
+    // placed at the top, while the YouTube recommendation shelves remain
+    // below Continue/Discover/Subscriptions.
     bodyLayout->removeWidget(m_homeChips);
     bodyLayout->removeWidget(m_homeTitle);
     bodyLayout->removeWidget(m_homeGrid);
-    const int homeTop = bodyLayout->indexOf(m_busy) + 1;
-    bodyLayout->insertWidget(homeTop, m_homeChips);
-    bodyLayout->insertWidget(homeTop + 1, m_homeTitle);
-    bodyLayout->insertWidget(homeTop + 2, m_homeGrid);
+    const int chipsTop = bodyLayout->indexOf(m_busy) + 1;
+    bodyLayout->insertWidget(chipsTop, m_homeChips);
+    const int homeTop = bodyLayout->indexOf(m_feedGrid) + 1;
+    bodyLayout->insertWidget(homeTop, m_homeTitle);
+    bodyLayout->insertWidget(homeTop + 1, m_homeGrid);
 
     outer->addWidget(m_scroll);
 
@@ -798,12 +799,21 @@ void HomePage::buildHomeSections(const QVector<HomeSection> &sections)
                                        shelf.title);
             m_bodyLayout->insertWidget(at + m_homeShelves.size() * 2 + 1,
                                        shelf.grid);
-            connect(shelf.grid, &VideoListView::videoActivated, this,
-                    [this, shelf](int index, const VideoInfo &) {
-                        emit openRequested(shelf.videos, index);
-                    });
         }
         shelf.videos = videos;
+        if (shelf.grid != m_homeGrid) {
+            VideoListView *grid = shelf.grid;
+            connect(grid, &VideoListView::videoActivated, this,
+                    [this, grid](int index, const VideoInfo &) {
+                        const auto it = std::find_if(
+                            m_homeShelves.cbegin(), m_homeShelves.cend(),
+                            [grid](const HomeShelfUi &candidate) {
+                                return candidate.grid == grid;
+                            });
+                        if (it != m_homeShelves.cend())
+                            emit openRequested(it->videos, index);
+                    });
+        }
         shelf.title->setText(i == 0 ? nt::tr("home.forYou")
                                     : (section.title.isEmpty()
                                            ? nt::tr("home.recommended")
@@ -829,17 +839,17 @@ void HomePage::buildHomeSections(const QVector<HomeSection> &sections)
             chip->setText(text);
             chip->setCheckable(true);
             chip->setChecked(active);
-            connect(chip, &QPushButton::clicked, this, [this, target]() {
+            connect(chip, &QPushButton::clicked, this, [this, target, chip]() {
                 m_scroll->ensureWidgetVisible(target, 0, 12);
                 for (QPushButton *button : std::as_const(m_homeChipsButtons))
-                    button->setChecked(button == sender());
+                    button->setChecked(button == chip);
             });
             m_homeChipsLayout->insertWidget(
                 m_homeChipsLayout->count() - 1, chip);
             m_homeChipsButtons.append(chip);
         };
-        addChip(nt::tr("home.forYou"), m_homeTitle, true);
-        addChip(nt::tr("home.myContent"), m_contTitle, false);
+        addChip(nt::tr("home.myContent"), m_contTitle, true);
+        addChip(nt::tr("home.forYou"), m_homeTitle, false);
     }
     setHomeSectionVisible(!m_homeShelves.isEmpty());
     updateHomeChipStates();
