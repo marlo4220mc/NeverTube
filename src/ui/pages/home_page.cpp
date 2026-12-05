@@ -133,20 +133,14 @@ HomePage::HomePage(Yt *yt, SubscriptionsRepo *subs, HistoryRepo *history,
 
     // The chip rail mirrors the Home proposal: it is compact, scrollable and
     // populated with the real shelf names returned by YouTube.
-    m_homeChipsScroll = new QScrollArea(this);
-    m_homeChipsScroll->setObjectName(QStringLiteral("homeChipRail"));
-    m_homeChipsScroll->setWidgetResizable(true);
-    m_homeChipsScroll->setFrameShape(QFrame::NoFrame);
-    m_homeChipsScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_homeChipsScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_homeChips = new QWidget;
+    m_homeChips = new QWidget(m_body);
+    m_homeChips->setObjectName(QStringLiteral("homeChipRail"));
     m_homeChipsLayout = new QHBoxLayout(m_homeChips);
     m_homeChipsLayout->setContentsMargins(0, 2, 0, 2);
     m_homeChipsLayout->setSpacing(8);
     m_homeChipsLayout->addStretch(1);
-    m_homeChipsScroll->setWidget(m_homeChips);
-    bodyLayout->addWidget(m_homeChipsScroll);
-    m_homeChipsScroll->hide();
+    bodyLayout->addWidget(m_homeChips);
+    m_homeChips->hide();
 
     m_busy = new QLabel(this);
     m_busy->setObjectName(QStringLiteral("sectionSub"));
@@ -161,6 +155,7 @@ HomePage::HomePage(Yt *yt, SubscriptionsRepo *subs, HistoryRepo *history,
     nt::bindText(m_contTitle, "home.continue");
     m_contGrid = new VideoListView(m_thumbs, this);
     m_contGrid->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_contGrid->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_contGrid->setFixedHeight(0);
     bodyLayout->addWidget(m_contTitle);
     bodyLayout->addWidget(m_contGrid);
@@ -180,6 +175,7 @@ HomePage::HomePage(Yt *yt, SubscriptionsRepo *subs, HistoryRepo *history,
     bodyLayout->addLayout(discRow);
     m_discGrid = new VideoListView(m_thumbs, this);
     m_discGrid->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_discGrid->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_discGrid->setFixedHeight(0);
     bodyLayout->addWidget(m_discGrid);
 
@@ -189,6 +185,7 @@ HomePage::HomePage(Yt *yt, SubscriptionsRepo *subs, HistoryRepo *history,
     nt::bindText(m_feedTitle, "home.feed");
     m_feedGrid = new VideoListView(m_thumbs, this);
     m_feedGrid->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_feedGrid->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_feedGrid->setFixedHeight(0);
     bodyLayout->addWidget(m_feedTitle);
     bodyLayout->addWidget(m_feedGrid);
@@ -199,6 +196,7 @@ HomePage::HomePage(Yt *yt, SubscriptionsRepo *subs, HistoryRepo *history,
     nt::bindText(m_homeTitle, "home.recommended");
     m_homeGrid = new VideoListView(m_thumbs, this);
     m_homeGrid->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_homeGrid->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_homeGrid->setFixedHeight(0);
     bodyLayout->addWidget(m_homeTitle);
     bodyLayout->addWidget(m_homeGrid);
@@ -208,9 +206,9 @@ HomePage::HomePage(Yt *yt, SubscriptionsRepo *subs, HistoryRepo *history,
     // makes "Para ti" the primary content directly below the chip rail.
     bodyLayout->removeWidget(m_homeTitle);
     bodyLayout->removeWidget(m_homeGrid);
-    bodyLayout->removeWidget(m_homeChipsScroll);
+    bodyLayout->removeWidget(m_homeChips);
     const int homeTop = bodyLayout->indexOf(m_busy) + 1;
-    bodyLayout->insertWidget(homeTop, m_homeChipsScroll);
+    bodyLayout->insertWidget(homeTop, m_homeChips);
     bodyLayout->insertWidget(homeTop + 1, m_homeTitle);
     bodyLayout->insertWidget(homeTop + 2, m_homeGrid);
 
@@ -742,7 +740,7 @@ void HomePage::setHomeSectionVisible(bool visible)
         m_homeShelves.at(i).title->setVisible(visible);
         m_homeShelves.at(i).grid->setVisible(visible);
     }
-    m_homeChipsScroll->setVisible(visible && !m_homeShelves.isEmpty());
+    m_homeChips->setVisible(visible && !m_homeShelves.isEmpty());
 }
 
 void HomePage::updateHomeChipStates()
@@ -792,6 +790,7 @@ void HomePage::buildHomeSections(const QVector<HomeSection> &sections)
             shelf.title->setObjectName(QStringLiteral("sectionTitle"));
             shelf.grid = new VideoListView(m_thumbs, m_body);
             shelf.grid->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+            shelf.grid->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
             shelf.grid->setGridFillWidth(kGridW);
             shelf.grid->setGridColumns(m_cellColumns);
             const int at = m_bodyLayout->indexOf(m_homeTitle);

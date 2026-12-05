@@ -584,7 +584,7 @@ QPushButton#homeChip {
 QPushButton#homeChip:hover { background: @HOVER@; }
 QPushButton#homeChip:checked { background: @TEXT@; color: #0F0F0F; }
 QPushButton#homeChip:focus { border-color: @ACCENT@; }
-QScrollArea#homeChipRail { background: transparent; }
+QWidget#homeChipRail { background: transparent; }
 
 QPushButton#actionChip {
     background: #1F1F1F; border: 1px solid transparent; border-radius: 22px;

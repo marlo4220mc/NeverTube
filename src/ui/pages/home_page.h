@@ -183,7 +183,6 @@ private:
     QLabel *m_homeTitle;
     VideoListView *m_homeGrid;
     QWidget *m_homeHeader = nullptr;
-    QScrollArea *m_homeChipsScroll = nullptr;
     QWidget *m_homeChips = nullptr;
     QHBoxLayout *m_homeChipsLayout = nullptr;
     QPushButton *m_homeMoreBtn = nullptr;
