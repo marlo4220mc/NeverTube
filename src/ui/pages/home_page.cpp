@@ -1216,13 +1216,20 @@ void HomePage::applyGridSizes()
     for (VideoListView *g : {m_contGrid, m_feedGrid, m_homeGrid, m_discGrid})
         if (g)
             g->setGridColumns(cols);
+    for (const HomeShelfUi &shelf : std::as_const(m_homeShelves))
+        if (shelf.grid && shelf.grid != m_homeGrid)
+            shelf.grid->setGridColumns(cols);
     adjustGridHeight(m_contGrid);
     adjustGridHeight(m_feedGrid);
     adjustGridHeight(m_homeGrid);
     adjustGridHeight(m_discGrid);
-    NT_DEBUG("E2E applyGridSizes done: cols=%d cont=%d feed=%d home=%d disc=%d\n",
+    for (const HomeShelfUi &shelf : std::as_const(m_homeShelves))
+        if (shelf.grid && shelf.grid != m_homeGrid)
+            adjustGridHeight(shelf.grid);
+    NT_DEBUG("E2E applyGridSizes done: cols=%d cont=%d feed=%d home=%d disc=%d shelves=%d\n",
              cols, m_contGrid->height(), m_feedGrid->height(),
-             m_homeGrid->height(), m_discGrid->height());
+             m_homeGrid->height(), m_discGrid->height(),
+             static_cast<int>(m_homeShelves.size()));
 }
 
 void HomePage::resizeEvent(QResizeEvent *event)
