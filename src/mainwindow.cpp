@@ -2317,6 +2317,10 @@ void MainWindow::setupMiniBar()
     auto *bar = new MiniPlayerBar(this);
     m_miniBar = bar;
     m_miniBar->setObjectName(QStringLiteral("miniBar"));
+    // Hidden from birth so the entrance is a real transition: a widget added to
+    // a layout is visible by default, and m_miniBarShown (which drives the
+    // slide in updateMiniPlayer) starts as false. Update the two together.
+    m_miniBar->setVisible(false);
     m_miniBar->setCursor(Qt::PointingHandCursor);
     m_miniBar->setFocusPolicy(Qt::TabFocus);
     bar->onActivate = [this]() { goToPlayerPage(); };
@@ -4193,6 +4197,16 @@ bool MainWindow::shortsTabSelfTest()
               && !window.m_navButtons[2]->text().isEmpty()
               && !window.m_navButtons[2]->icon().isNull(),
           "boton Shorts tiene texto e icono");
+
+    // 2a. The mini player starts HIDDEN: it only appears when a normal video is
+    // left playing after leaving the Player page (the rule itself is checked
+    // below, 4b). A widget added to a layout is visible by default, so this
+    // guards the initial state against the slide animation desyncing it.
+    {
+        QWidget *mini = window.findChild<QWidget *>(QStringLiteral("miniBar"));
+        check(mini && !mini->isVisible(),
+              "el mini reproductor arranca oculto");
+    }
 
     // 2b. Rail geometry: the navigation is a VERTICAL rail on the left (the
     // redesign), not the old bottom bar. The shell change is visual, so the
