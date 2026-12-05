@@ -2,6 +2,7 @@
 
 #include <QColor>
 #include <QHash>
+#include <QImage>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
@@ -71,6 +72,28 @@ const char *const kGlyphs[] = {
     "m256-200-56-56 224-224-224-224 56-56 224 224 224-224 56 56-224 224 224 224-56 56-224-224"
     "-224 224Z",
 };
+
+// Raster artwork (white PNGs with alpha) delivered for the player. When a PNG
+// exists for a PlayerIcon it is used instead of the vector glyph above; the
+// entry is nullptr for the icons that keep the vector (Close) or for the icons
+// the reference set does not provide. Order matches the PlayerIcon enum.
+const char *const kAssetPaths[] = {
+    ":/player/shuffle.png",      // Shuffle
+    ":/player/prev.png",         // Prev
+    ":/player/play.png",         // Play
+    ":/player/pause.png",        // Pause
+    ":/player/next.png",         // Next
+    ":/player/repeat.png",       // Repeat
+    ":/player/volume.png",       // Volume
+    ":/player/muted.png",        // Muted
+    ":/player/captions.png",     // Captions
+    ":/player/playlist_add.png", // PlaylistAdd
+    ":/player/settings.png",     // Settings
+    ":/player/fullscreen.png",   // Fullscreen
+    nullptr,                     // FullscreenExit (the set has no "exit" art)
+    nullptr,                     // Close
+};
+constexpr int kAssetCount = int(sizeof(kAssetPaths) / sizeof(kAssetPaths[0]));
 
 // Parser for the SVG path subset these 15 glyphs use:
 // M m L l H h V v Q q T t Z. Qt does not expose a `d` parser without QtSvg,
@@ -278,6 +301,50 @@ QIcon playerIcon(PlayerIcon kind, const QColor &color, int size)
         return hit.value();
 
     const int idx = static_cast<int>(kind);
+    // Raster artwork wins over the vector glyph when the PNG exists. It is
+    // cropped to the artwork (the PNGs carry transparent padding), normalized
+    // to the requested box and tinted with `color` through its alpha channel,
+    // so hover/accent/toggle states (shuffle, repeat, subtitles) keep working
+    // exactly as with the vector paths.
+    if (idx >= 0 && idx < kAssetCount && kAssetPaths[idx]) {
+        const QImage raw(QString::fromLatin1(kAssetPaths[idx]));
+        if (!raw.isNull()) {
+            QImage img = raw.convertToFormat(QImage::Format_ARGB32);
+            int x0 = img.width(), y0 = img.height(), x1 = -1, y1 = -1;
+            for (int y = 0; y < img.height(); ++y) {
+                const QRgb *row =
+                    reinterpret_cast<const QRgb *>(img.constScanLine(y));
+                for (int x = 0; x < img.width(); ++x) {
+                    if (qAlpha(row[x]) > 8) {
+                        if (x < x0)
+                            x0 = x;
+                        if (x > x1)
+                            x1 = x;
+                        if (y < y0)
+                            y0 = y;
+                        if (y > y1)
+                            y1 = y;
+                    }
+                }
+            }
+            if (x1 >= x0 && y1 >= y0)
+                img = img.copy(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+            img = img.scaled(size, size, Qt::KeepAspectRatio,
+                             Qt::SmoothTransformation);
+            QPixmap pm(size, size);
+            pm.fill(Qt::transparent);
+            QPainter p(&pm);
+            p.drawImage((size - img.width()) / 2, (size - img.height()) / 2,
+                        img);
+            p.setCompositionMode(QPainter::CompositionMode_SourceIn);
+            p.fillRect(pm.rect(), color);
+            p.end();
+            const QIcon ic(pm);
+            cache.insert(key, ic);
+            return ic;
+        }
+    }
+
     QPainterPath path;
     // Material designs for a "nonzero" fill (the SVG one); in Qt that is
     // WindingFill. With OddEvenFill the holes of e.g. the gear and the speaker

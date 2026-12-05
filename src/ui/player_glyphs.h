@@ -5,14 +5,15 @@
 class QColor;
 namespace nt {
 
-// Player and mini player icons. The geometry is Material Symbols
-// (google/material-design-icons, Apache-2.0) and it is drawn with QPainter,
-// like the rest of the app: vector, sharp at any size, recolorable on the fly
-// (accent) without bitmap retint and without putting PNGs in the .qrc nor
-// linking Qt5::Svg (which would add Qt5Svg.dll to both Windows packages).
+// Player and mini player icons. Where the reference icon set provides art
+// (resources/player/*.png, white on transparent) that raster is used, cropped
+// and recolored at runtime through its alpha so accent/toggle states still
+// work. Icons with no art fall back to QPainter geometry drawn from Material
+// Symbols paths (google/material-design-icons, Apache-2.0), which needs no
+// Qt5::Svg and keeps e.g. the Close icon vector.
 //
-// Transport (Play/Pause/Prev/Next) uses Material's filled variant, like the
-// YouTube player; the rest are outlined.
+// Transport (Play/Pause/Prev/Next) uses the filled variant, like the YouTube
+// player; the rest are outlined.
 enum class PlayerIcon {
     Shuffle,
     Prev,

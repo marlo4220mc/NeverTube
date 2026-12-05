@@ -175,5 +175,25 @@
         <file>nav/settings_active_rosa.png</file>
         <file>nav/settings_hover_rosa.png</file>
         <file>nav/settings_pressed_rosa.png</file>
+        <!-- Player control icons (white artwork with alpha, tinted at runtime
+             by nt::playerIcon). See resources/player/. -->
+        <file>player/play.png</file>
+        <file>player/pause.png</file>
+        <file>player/prev.png</file>
+        <file>player/next.png</file>
+        <file>player/shuffle.png</file>
+        <file>player/repeat.png</file>
+        <file>player/volume.png</file>
+        <file>player/muted.png</file>
+        <file>player/captions.png</file>
+        <file>player/playlist_add.png</file>
+        <file>player/settings.png</file>
+        <file>player/fullscreen.png</file>
+        <file>player/arrow_down.png</file>
+        <file>player/toggle.png</file>
+        <file>player/miniplayer.png</file>
+        <file>player/theater_mode.png</file>
+        <file>player/cast.png</file>
+        <file>player/fullscreen_player.png</file>
     </qresource>
 </RCC>
