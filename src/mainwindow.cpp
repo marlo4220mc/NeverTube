@@ -4222,6 +4222,15 @@ bool MainWindow::shortsTabSelfTest()
         auto *chip = window.findChild<QPushButton *>(QStringLiteral("ovTime"));
         check(chip && chip->text().contains(QLatin1Char('/')),
               "el reloj del reproductor es un chip clicable");
+        // The bar is the floating-capsule model (YouTube 2025/2026): no
+        // enclosing box, separate translucent pills for transport, volume and
+        // actions. The three capsules have to exist; if someone puts the
+        // controls back in a single panel this count drops.
+        const int caps =
+            window.findChildren<QWidget *>(QStringLiteral("ovCapsule")).size();
+        check(caps == 3, "la barra del reproductor son 3 capsulas flotantes");
+        check(window.findChild<QWidget *>(QStringLiteral("ovSeek")) != nullptr,
+              "la barra conserva el deslizador de progreso");
     }
 
     // 2b. Rail geometry: the navigation is a VERTICAL rail on the left (the
