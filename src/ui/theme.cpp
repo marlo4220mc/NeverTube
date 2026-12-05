@@ -367,6 +367,19 @@ QWidget#playerOverlay QPushButton#iconBtn {
     border-radius: 17px;
     padding: 6px;
 }
+/* Main transport action: the ONLY filled disc of the bar. Light fill with a
+   hairline so it reads over any frame; its icon is drawn dark
+   (WatchPage::updateOverlayIcons), the inverse of every other button, so the
+   play/pause reads as the primary control at a glance. */
+QWidget#playerOverlay QPushButton#ovPlay {
+    background: @TEXT@;
+    border: 1px solid rgba(255,255,255,64);
+    border-radius: 18px;
+    padding: 6px;
+}
+QWidget#playerOverlay QPushButton#ovPlay:hover { background: #FFFFFF; }
+QWidget#playerOverlay QPushButton#ovPlay:pressed { background: @TEXTSOFT@; }
+QWidget#playerOverlay QPushButton#ovPlay:disabled { background: @DISABLED@; }
 /* Time display of the player row: elapsed / duration (see WatchPage). */
 QLabel#ovPos, QLabel#ovDur, QLabel#ovTimeSep { color: @TEXTSOFT@; font-size: 12px; }
 /* In a live stream (dynamic property live): the "EN VIVO" mark of the clock goes

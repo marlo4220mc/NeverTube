@@ -335,10 +335,12 @@ protected:
                               2.0, 2.0);
         }
 
-        // Circle: white; accent with the cursor over it or while dragging.
+        // Circle: accent by default (like YouTube's scrubber handle and the
+        // redesign mock), white while hovered or dragged so the interaction is
+        // loud where the pointer is.
         p.setBrush(!isEnabled() ? nt::kDisabled
-                  : (m_handleHot || isSliderDown()) ? nt::kAccent
-                                                    : QColor(0xFF, 0xFF, 0xFF));
+                  : (m_handleHot || isSliderDown()) ? nt::kText
+                                                    : nt::kAccent);
         p.drawEllipse(QPointF(cx, cy), kRadius, kRadius);
     }
 
@@ -741,6 +743,10 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
 
     // Left controls: Play, Prev, Next, Volume, Time
     m_ovPlayBtn = makeIconBtn(m_ctrlBar);
+    // The transport is the single FILLED control: a light disc (see QSS
+    // #ovPlay) so it reads as the main action of the bar, as in the redesign
+    // mock. Its icon is drawn dark (updateOverlayIcons) to contrast the disc.
+    m_ovPlayBtn->setObjectName(QStringLiteral("ovPlay"));
     nt::bindTooltip(m_ovPlayBtn, "player.playPause");
     connect(m_ovPlayBtn, &QPushButton::clicked, this,
             &WatchPage::onPlayPause);
@@ -863,7 +869,7 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
     m_ovShuffleBtn->setIcon(
         nt::playerIcon(nt::PlayerIcon::Shuffle, nt::kText, 18));
     m_ovPrevBtn->setIcon(nt::playerIcon(nt::PlayerIcon::Prev, nt::kText, 18));
-    m_ovPlayBtn->setIcon(nt::playerIcon(nt::PlayerIcon::Play, nt::kText, 22));
+    m_ovPlayBtn->setIcon(nt::playerIcon(nt::PlayerIcon::Play, nt::kBg, 22));
     m_ovNextBtn->setIcon(nt::playerIcon(nt::PlayerIcon::Next, nt::kText, 18));
     m_ovRepeatBtn->setIcon(
         nt::playerIcon(nt::PlayerIcon::Repeat, nt::kText, 18));
@@ -3631,7 +3637,7 @@ void WatchPage::updateOverlayIcons()
     // (shuffle, repeat, captions) go in the accent color.
     m_ovPlayBtn->setIcon(nt::playerIcon(
         m_player->isPaused() ? nt::PlayerIcon::Play : nt::PlayerIcon::Pause,
-        nt::kText, 22));
+        nt::kBg, 22));
     m_ovNextBtn->setEnabled(m_player->hasNext()
                              || m_player->shortsCanRequestNext());
     m_ovNextBtn->setIcon(nt::playerIcon(nt::PlayerIcon::Next, nt::kText, 20));
