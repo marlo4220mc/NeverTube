@@ -54,6 +54,10 @@ signals:
     void audioLanguageChanged(const QString &code);
     void subtitleLanguageChanged(const QString &code);
     void subtitleAutoTranslateChanged(bool enabled);
+    // Look of the CC overlay (Settings → Subtitles): text size multiplier
+    // ("small" | "normal" | "large") and the per-line background box.
+    void subtitleSizeChanged(const QString &code);
+    void subtitleBackgroundChanged(bool enabled);
     // The folder of the downloads changed (empty = the default one).
     void downloadFolderChanged(const QString &folder);
     // The number of connections of the downloader changed.

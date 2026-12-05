@@ -52,9 +52,19 @@ bool subtitleTrackSelfTest()
               "vtt: tiempos intactos (saltos no truncados)");
         check(first.text == QLatin1String("Hello world! Second line"),
               "vtt: quita marcas de palabra y une las líneas con espacio");
+        check(first.segments.size() == 4,
+              "vtt: conserva las marcas de palabra (segmentos)");
+        check(vtt::visibleTextAt(first, 1000.0) == QLatin1String("Hello"),
+              "reveal: al inicio solo lo ya hablado");
+        check(vtt::visibleTextAt(first, 1500.0) == QLatin1String("Hello world"),
+              "reveal: añade la siguiente palabra al llegar su tiempo");
+        check(vtt::visibleTextAt(first, 9999.0) == first.text,
+              "reveal: al final muestra el cue completo");
         const vtt::Cue &second = cues.at(1);
         check(second.text == QLatin1String("just plain text"),
               "vtt: quita los tags inline (<b>)");
+        check(vtt::visibleTextAt(second, 4500.0) == QLatin1String("just plain text"),
+              "reveal: sin marcas el cue se muestra entero");
     }
     // Explicit jump inside a cue: the whole cue stays active across the gap.
     check(vtt::cueAt(cues, 1000.0) == 0, "vtt: cue activo en su inicio");
@@ -93,6 +103,62 @@ bool subtitleTrackSelfTest()
                                    QLatin1String("efgh"),
                                    QLatin1String("ij")}),
           "wrap: palabra más larga que la línea se parte, no se pierde");
+
+    // ── Caption size (a bit under YouTube's 6.25% of the shorter side) ──
+    check(vtt::captionFontPx(1920, 1080) == 1080 / 24,
+          "size: apaisado ≈4.2% del lado corto");
+    check(vtt::captionFontPx(1080, 1920) == 1080 / 26,
+          "size: vertical ≈3.8% del lado corto");
+    check(vtt::captionFontPx(160, 90) == 12,
+          "size: suelo de 12 px en ventanas diminutas");
+
+    // ── Caption size multiplier (Settings → Subtitles) ────────────────────
+    // "normal" keeps the default; "small" shrinks and "large" grows it. Any
+    // unknown value behaves as "normal" (safe default).
+    check(vtt::captionScaleForSize(QStringLiteral("normal")) == 1.0,
+          "sizeScale: \"normal\" es 1.0");
+    check(vtt::captionScaleForSize(QStringLiteral("small")) < 1.0,
+          "sizeScale: \"small\" reduce");
+    check(vtt::captionScaleForSize(QStringLiteral("large")) > 1.0,
+          "sizeScale: \"large\" agranda");
+    check(vtt::captionScaleForSize(QStringLiteral("")) == 1.0
+              && vtt::captionScaleForSize(QStringLiteral("wat")) == 1.0,
+          "sizeScale: valor desconocido cae a \"normal\"");
+
+    // ── Caption wrap width (matches YouTube's line breaks) ────────────────
+    // YouTube wraps at full width with a 1/16 font; we use 1/24, so the wrap
+    // is 24/16 -> 2/3 of the width for the SAME lines.
+    check(vtt::captionWrapWidth(1920, 1080) == 1280,
+          "wrapWidth: apaisado = 2/3 del ancho (mismos cortes que YouTube)");
+    check(vtt::captionWrapWidth(1920, 1080) < 1920
+              && vtt::captionWrapWidth(1920, 1080) > 1920 / 3,
+          "wrapWidth: apaisado deja margen, no ocupa todo el ancho");
+    check(vtt::captionWrapWidth(1080, 1920) == 738,
+          "wrapWidth: vertical ≈9/13 del ancho");
+    check(vtt::captionWrapWidth(160, 90) == 160,
+          "wrapWidth: en ventanas diminutas nunca excede el ancho");
+
+    // ── Fixed two-line split (1st half / 2nd half) ────────────────────────
+    // Independent of width when both halves fit: the first half of the words
+    // goes on line 1 and the rest on line 2.
+    check(vtt::splitTwoLines(QLatin1String("uno dos tres cuatro"), 999, advance10)
+              == QVector<QString>({QLatin1String("uno dos"),
+                                   QLatin1String("tres cuatro")}),
+          "split2: mitad y mitad (primera línea = primera mitad)");
+    check(vtt::splitTwoLines(QLatin1String("uno dos tres"), 999, advance10)
+              == QVector<QString>({QLatin1String("uno dos"),
+                                   QLatin1String("tres")}),
+          "split2: con número impar la primera línea lleva la palabra de más");
+    check(vtt::splitTwoLines(QLatin1String("uno"), 999, advance10)
+              == QVector<QString>({QLatin1String("uno"), QString()}),
+          "split2: una sola palabra deja la segunda línea vacía");
+    const QVector<QString> narrow =
+        vtt::splitTwoLines(QLatin1String("uno dos tres cuatro cinco seis"),
+                           70, advance10);
+    check(QStringList(narrow.cbegin(), narrow.cend()).join(QLatin1Char(' '))
+              == QLatin1String("uno dos tres cuatro cinco seis")
+              && narrow.size() == 2,
+          "split2: con ancho justo parte en 2 líneas sin perder palabras");
 
     // ── pickSubtitleSource (the translation logic) ────────────────────────
     // YouTube only translates isTranslatable tracks (usually ASR), so when

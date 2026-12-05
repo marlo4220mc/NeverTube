@@ -794,6 +794,12 @@ MainWindow::MainWindow(QWidget *parent)
             this, [this](const QString &) { if (m_watch) m_watch->applySubtitleSettings(); });
     connect(m_settingsPage, &SettingsPage::subtitleAutoTranslateChanged,
             this, [this](bool) { if (m_watch) m_watch->applySubtitleSettings(); });
+    // Look of the CC overlay: size and background box apply hot, with no need
+    // to reload the track.
+    connect(m_settingsPage, &SettingsPage::subtitleSizeChanged,
+            this, [this](const QString &) { if (m_watch) m_watch->applySubtitleAppearance(); });
+    connect(m_settingsPage, &SettingsPage::subtitleBackgroundChanged,
+            this, [this](bool) { if (m_watch) m_watch->applySubtitleAppearance(); });
     // Maximum volume: applies the cap to mpv hot. Since the current volume is
     // capped to 100 in persistVolume, enabling >100 leaves the visible volume
     // AT its value (≤100) and the overlay slider readjusts itself.

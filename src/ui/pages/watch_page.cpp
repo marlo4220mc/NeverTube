@@ -1481,6 +1481,7 @@ WatchPage::WatchPage(Yt *yt, PlayerController *player, PlayerWidget *playerWidge
     m_subtitleOverlay = new SubtitleOverlay(gl);
     m_subtitleOverlay->setGeometry(gl->rect());
     m_subtitleOverlay->setVisible(false);
+    applySubtitleAppearance();   // size/background from Settings
     connect(m_subtitleOverlay, &SubtitleOverlay::downloadFinished,
             this, [this](bool ok) {
         if (!ok) {
@@ -1791,6 +1792,22 @@ void WatchPage::applySubtitleSettings()
     // right away; otherwise the next click on CC uses the new settings.
     if (m_subsVisible && m_subtitleOverlay && !m_pendingSubtitleUrl.isEmpty())
         loadPendingSubtitles();
+}
+
+void WatchPage::applySubtitleAppearance()
+{
+    if (!m_subtitleOverlay)
+        return;
+    const QString size = m_settings
+        ? m_settings->getString(QStringLiteral("subtitle_size"),
+                                QStringLiteral("normal"))
+        : QStringLiteral("normal");
+    const bool bg = m_settings
+        && m_settings->getString(QStringLiteral("subtitle_background"),
+                                 QStringLiteral("off"))
+               == QLatin1String("on");
+    m_subtitleOverlay->setCaptionFontScale(vtt::captionScaleForSize(size));
+    m_subtitleOverlay->setCaptionBackground(bg);
 }
 
 void WatchPage::onCurrentChanged()

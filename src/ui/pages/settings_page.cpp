@@ -121,6 +121,38 @@ static QString subtitleTranslateDisplay(const QString &code)
         : nt::tr("settings.subtitleTranslate.off");
 }
 
+// Caption text size. "normal" is the default (a touch under YouTube's own
+// 6.25% of the shorter side). The codes are stable; the visible text is a
+// translation, so they can change language without breaking anything.
+static QStringList subtitleSizeOptions()
+{
+    return {QStringLiteral("small"), QStringLiteral("normal"),
+            QStringLiteral("large")};
+}
+
+static QString subtitleSizeDisplay(const QString &code)
+{
+    if (code == QLatin1String("small"))
+        return nt::tr("settings.subtitleSize.small");
+    if (code == QLatin1String("large"))
+        return nt::tr("settings.subtitleSize.large");
+    return nt::tr("settings.subtitleSize.normal");
+}
+
+// Background box behind the caption lines. OFF by default: YouTube draws bare
+// white text with a soft shadow, which is the look this app mirrors.
+static QStringList subtitleBackgroundOptions()
+{
+    return {QStringLiteral("off"), QStringLiteral("on")};
+}
+
+static QString subtitleBackgroundDisplay(const QString &code)
+{
+    return code == QLatin1String("on")
+        ? nt::tr("settings.subtitleBackground.on")
+        : nt::tr("settings.subtitleBackground.off");
+}
+
 // Maximum volume (mpv "volume-max"): 100% by default, 150/175/200 available
 // as "headroom" for those who need more volume. Each option above 100% asks
 // for confirmation for hearing safety (risk of damage with headphones).
@@ -515,25 +547,6 @@ void SettingsPage::buildUI()
             emit miniVideoModeChanged(code);
         });
 
-    addOptionRow(
-        nt::tr("settings.subtitleLang"), subtitleLangOptions(),
-        m_settings->getString(QStringLiteral("subtitle_language"),
-                              QStringLiteral("system")),
-        subtitleLangDisplay,
-        [this](const QString &code) {
-            m_settings->set(QStringLiteral("subtitle_language"), code);
-            emit subtitleLanguageChanged(code);
-        });
-    addOptionRow(
-        nt::tr("settings.subtitleTranslate"), subtitleTranslateOptions(),
-        m_settings->getString(QStringLiteral("subtitle_auto_translate"),
-                              QStringLiteral("off")),
-        subtitleTranslateDisplay,
-        [this](const QString &code) {
-            m_settings->set(QStringLiteral("subtitle_auto_translate"), code);
-            emit subtitleAutoTranslateChanged(code == QLatin1String("on"));
-        });
-
     // Video acceleration: result of the offline probe (HwProbe). Informational
     // only; "Volver a detectar" (Redetect) clears the profile and re-runs the probe on the
     // spot (MainWindow::redetectHwRequested).
@@ -624,6 +637,52 @@ void SettingsPage::buildUI()
         block->addWidget(addNote(nt::tr("settings.volumeMaxNote")));
         cardLay->addLayout(block);
     }
+
+    // --- SUBTITLES ---
+    addSectionTitle(nt::tr("settings.section.subtitles"));
+
+    addOptionRow(
+        nt::tr("settings.subtitleLang"), subtitleLangOptions(),
+        m_settings->getString(QStringLiteral("subtitle_language"),
+                              QStringLiteral("system")),
+        subtitleLangDisplay,
+        [this](const QString &code) {
+            m_settings->set(QStringLiteral("subtitle_language"), code);
+            emit subtitleLanguageChanged(code);
+        },
+        nt::tr("settings.subtitleLangNote"));
+    addOptionRow(
+        nt::tr("settings.subtitleTranslate"), subtitleTranslateOptions(),
+        m_settings->getString(QStringLiteral("subtitle_auto_translate"),
+                              QStringLiteral("off")),
+        subtitleTranslateDisplay,
+        [this](const QString &code) {
+            m_settings->set(QStringLiteral("subtitle_auto_translate"), code);
+            emit subtitleAutoTranslateChanged(code == QLatin1String("on"));
+        });
+    // Caption size: multiplier over captionFontPx. Default "normal" sits a
+    // touch under YouTube's 6.25%; the size is always derived from the video,
+    // never from the window.
+    addOptionRow(
+        nt::tr("settings.subtitleSize"), subtitleSizeOptions(),
+        m_settings->getString(QStringLiteral("subtitle_size"),
+                              QStringLiteral("normal")),
+        subtitleSizeDisplay,
+        [this](const QString &code) {
+            m_settings->set(QStringLiteral("subtitle_size"), code);
+            emit subtitleSizeChanged(code);
+        });
+    // Background box behind the lines. OFF by default (bare white text with a
+    // soft shadow, like YouTube); ON draws the light black box per line.
+    addOptionRow(
+        nt::tr("settings.subtitleBackground"), subtitleBackgroundOptions(),
+        m_settings->getString(QStringLiteral("subtitle_background"),
+                              QStringLiteral("off")),
+        subtitleBackgroundDisplay,
+        [this](const QString &code) {
+            m_settings->set(QStringLiteral("subtitle_background"), code);
+            emit subtitleBackgroundChanged(code == QLatin1String("on"));
+        });
 
     // --- INTERFACE ---
     addSectionTitle(nt::tr("settings.section.interface"));

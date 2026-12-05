@@ -4,6 +4,7 @@
 #include <QEvent>
 #include "../debug.h"
 #include <QPainter>
+#include <QPainterPath>
 #include <QRegularExpression>
 #include <QStringList>
 #include <QFontMetrics>
@@ -25,25 +26,6 @@ static double parseVttTimeMs(const QStringRef &token)
     for (const QString &p : hms)
         secs = secs * 60.0 + p.trimmed().toDouble();
     return secs * 1000.0 + ms;
-}
-
-static QString stripVttTags(const QString &line)
-{
-    // Remove WebVTT inline tags: <HH:MM:SS.mmm>, <c>, </c>, <b>, </b>, etc.
-    // Also remove word-timing marks like <00:00:00.599>.
-    QString result;
-    result.reserve(line.size());
-    bool inTag = false;
-    for (const QChar ch : line) {
-        if (ch == QLatin1Char('<')) {
-            inTag = true;
-        } else if (ch == QLatin1Char('>')) {
-            inTag = false;
-        } else if (!inTag) {
-            result += ch;
-        }
-    }
-    return result;
 }
 
 namespace vtt {
@@ -68,15 +50,53 @@ QVector<Cue> parse(const QByteArray &data)
             return;
         inCue = false;
         if (!cueLines.isEmpty()) {
-            // Join all cue lines; strip inline tags; collapse blank lines.
-            QStringList parts;
-            for (const QString &l : cueLines) {
-                const QString stripped = stripVttTags(l).trimmed();
-                if (!stripped.isEmpty())
-                    parts << stripped;
+            // YouTube's WebVTT marks the instant each fragment is spoken
+            // (`<00:00:01.500><c> word</c>`), so the caption is "built up" word
+            // by word. Walk the cue keeping those marks: text before the first
+            // mark belongs to the cue start, the text after each mark belongs to
+            // that time. Formatting tags (`<c>`, `<b>`, …) are dropped; spacing
+            // inside the fragments is preserved so the pieces join seamlessly.
+            QVector<CueSegment> segs;
+            double atMs = cur.startMs;
+            QString buf;
+            auto flushSeg = [&]() {
+                if (!buf.isEmpty()) {
+                    CueSegment seg;
+                    seg.startMs = atMs;
+                    seg.text = buf;
+                    segs.append(seg);
+                    buf.clear();
+                }
+            };
+            for (int li = 0; li < cueLines.size(); ++li) {
+                if (li > 0)
+                    buf += QLatin1Char(' ');  // join cue lines with one space
+                const QString &l = cueLines.at(li);
+                for (int i = 0; i < l.size();) {
+                    if (l.at(i) == QLatin1Char('<')) {
+                        const int close = l.indexOf(QLatin1Char('>'), i);
+                        if (close < 0)
+                            break;
+                        const QString tag = l.mid(i + 1, close - i - 1).trimmed();
+                        const double t = parseVttTimeMs(QStringRef(&tag));
+                        if (t >= 0.0) {
+                            flushSeg();
+                            atMs = t;
+                        }
+                        i = close + 1;
+                    } else {
+                        buf += l.at(i);
+                        ++i;
+                    }
+                }
             }
-            if (!parts.isEmpty()) {
-                cur.text = parts.join(QLatin1Char(' '));
+            flushSeg();
+            if (!segs.isEmpty()) {
+                QString full;
+                for (const CueSegment &s : segs)
+                    full += s.text;
+                cur.text = full.simplified();
+                cur.segments = segs;
                 result.append(cur);
             }
         }
@@ -118,6 +138,21 @@ int cueAt(const QVector<Cue> &cues, double posMs)
             return i;
     }
     return -1;
+}
+
+QString visibleTextAt(const Cue &cue, double posMs)
+{
+    // Without per-word marks the whole cue is shown at once. With them, only the
+    // fragments already spoken are shown, in order — the caption "builds up".
+    if (cue.segments.isEmpty())
+        return cue.text;
+    QString shown;
+    for (const CueSegment &s : cue.segments) {
+        if (s.startMs > posMs)
+            break;              // segments are in chronological order
+        shown += s.text;
+    }
+    return shown.simplified();
 }
 
 QVector<QString> wrapText(const QString &text, int maxWidth,
@@ -173,6 +208,91 @@ QVector<QString> wrapText(const QString &text, int maxWidth,
     return lines;
 }
 
+QVector<QString> splitTwoLines(const QString &text, int maxWidth,
+                               const std::function<int(const QString &)> &advance)
+{
+    const QStringList words =
+        text.simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    if (words.isEmpty())
+        return {};
+    if (words.size() == 1)
+        return {words.at(0), QString()};
+
+    const int n = words.size();
+    auto line = [&words](int from, int to) {
+        return QStringList(words.mid(from, to - from)).join(QLatin1Char(' '));
+    };
+    // First half keeps the extra word when the count is odd ("the first half").
+    const int ideal = (n + 1) / 2;
+
+    // Search outwards from the ideal break (as even as possible) for the first
+    // one where BOTH lines fit the width. With no usable width constraint, the
+    // pure midpoint is used.
+    if (maxWidth <= 0)
+        return {line(0, ideal), line(ideal, n)};
+
+    for (int d = 0; d < n; ++d) {
+        for (int sign = -1; sign <= 1; sign += 2) {
+            const int k = ideal + d * sign;
+            if (k < 1 || k >= n)
+                continue;
+            if (advance(line(0, k)) <= maxWidth
+                && advance(line(k, n)) <= maxWidth)
+                return {line(0, k), line(k, n)};
+        }
+    }
+
+    // Nothing fit in two lines: use the most balanced break by width, which is
+    // still exactly two lines.
+    int best = ideal;
+    int bestMax = -1;
+    for (int k = 1; k < n; ++k) {
+        const int w = qMax(advance(line(0, k)), advance(line(k, n)));
+        if (bestMax < 0 || w < bestMax) {
+            bestMax = w;
+            best = k;
+        }
+    }
+    return {line(0, best), line(best, n)};
+}
+
+int captionFontPx(int width, int height)
+{
+    // YouTube (Android SubtitleWindowView.l()) sizes captions at 6.25% of the
+    // shorter side in landscape / 5.56% in portrait, but that reads too large
+    // here; we sit a bit under it (≈1/24 landscape, ≈1/26 portrait), never
+    // below 12 px.
+    const int shortSide = qMin(width, height);
+    const int px = (width < height) ? shortSide / 26 : shortSide / 24;
+    return qMax(12, px);
+}
+
+double captionScaleForSize(const QString &size)
+{
+    if (size == QLatin1String("small"))
+        return 0.85;
+    if (size == QLatin1String("large"))
+        return 1.2;
+    return 1.0;   // "normal" and anything unknown
+}
+
+int captionWrapWidth(int width, int height)
+{
+    if (width <= 0 || height <= 0)
+        return qMax(1, width);
+    const int shortSide = qMin(width, height);
+    // YouTube's own caption font: 6.25% of the shorter side in landscape,
+    // 5.56% (1/18) in portrait.
+    const double ytFont = (width < height) ? shortSide / 18.0
+                                           : shortSide * 0.0625;
+    const double ourFont = captionFontPx(width, height);
+    if (ytFont <= 0.0)
+        return width;
+    // Same characters per line as YouTube => same line breaks / line count.
+    const int w = int(width * (ourFont / ytFont));
+    return qBound(1, w, width);
+}
+
 }  // namespace vtt
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -195,6 +315,7 @@ void SubtitleOverlay::loadUrl(const QString &url, const QString &fallbackUrl)
     m_cues.clear();
     m_activeCue = -1;
     m_currentText.clear();
+    m_fullText.clear();
     m_fallbackUrl = fallbackUrl;
     m_timer.stop();
     update();
@@ -232,6 +353,7 @@ void SubtitleOverlay::clear()
     m_cues.clear();
     m_activeCue = -1;
     m_currentText.clear();
+    m_fullText.clear();
     m_show = false;
     setVisible(false);
 }
@@ -243,6 +365,7 @@ void SubtitleOverlay::setVisible(bool v)
         m_timer.stop();
         m_activeCue = -1;
         m_currentText.clear();
+        m_fullText.clear();
         update();
         QWidget::setVisible(false);
         return;
@@ -259,13 +382,36 @@ void SubtitleOverlay::setPosition(double positionSecs)
     // extra work on every position signal from the player.
 }
 
+void SubtitleOverlay::setCaptionFontScale(double scale)
+{
+    if (scale <= 0.0 || qFuzzyCompare(scale, m_fontScale))
+        return;
+    m_fontScale = scale;
+    update();
+}
+
+void SubtitleOverlay::setCaptionBackground(bool on)
+{
+    if (on == m_background)
+        return;
+    m_background = on;
+    update();
+}
+
 void SubtitleOverlay::onTick()
 {
     const int idx = vtt::cueAt(m_cues, m_posMs);
-    if (idx == m_activeCue)
-        return;                     // cue unchanged — nothing to repaint
     m_activeCue = idx;
-    m_currentText = (idx >= 0) ? m_cues.at(idx).text : QString();
+    const QString full = (idx >= 0) ? m_cues.at(idx).text : QString();
+    // Reveal only the fragments whose spoken time has arrived (YouTube marks
+    // every word), so the caption builds up while the speaker talks instead of
+    // appearing whole.
+    const QString shown = (idx >= 0)
+        ? vtt::visibleTextAt(m_cues.at(idx), m_posMs) : QString();
+    if (full == m_fullText && shown == m_currentText)
+        return;                     // nothing new to show — skip the repaint
+    m_fullText = full;
+    m_currentText = shown;
     update();
 }
 
@@ -276,51 +422,99 @@ void SubtitleOverlay::paintEvent(QPaintEvent *)
 
     QPainter p(this);
     p.setRenderHint(QPainter::TextAntialiasing);
+    p.setRenderHint(QPainter::Antialiasing);
 
-    // Font: slightly larger than mpv's default (38 px at 1080p).
     QFont f = font();
-    f.setPixelSize(qMax(16, height() / 22));
+    f.setPixelSize(qMax(1, int(vtt::captionFontPx(width(), height())
+                              * m_fontScale)));
     f.setBold(false);
     p.setFont(f);
 
     const QFontMetrics fm(f);
-    const int margin = width() / 20;   // horizontal margin (~5%)
-    const int availW = qMax(1, width() - 2 * margin);
+    const int px = f.pixelSize();
 
-    // Wrap exactly like YouTube's caption renderer (Android StaticLayout): the
-    // cue is broken at word boundaries to the available width and each line is
-    // centred. Nothing is truncated — no more trailing "...".
-    const QVector<QString> lines = vtt::wrapText(
-        m_currentText, availW,
+    // Fixed two-line layout: line 1 = the first half of the cue (the "older",
+    // already-spoken words), line 2 = the second half (the words being spoken).
+    // Split once on the FULL cue so the layout is stable, then reveal the
+    // spoken prefix across both slots.
+    const int availW = vtt::captionWrapWidth(width(), height());
+    const QVector<QString> lines = vtt::splitTwoLines(
+        m_fullText, availW,
         [&fm](const QString &s) { return fm.horizontalAdvance(s); });
-    if (lines.isEmpty())
+    if (lines.isEmpty() || lines.at(0).isEmpty())
         return;
 
-    // Position: bottom centre, 8% up from the bottom edge; the last line sits
-    // on the baseline and the previous ones stack upwards.
-    const int lineH = fm.height();
-    const int bottomMargin = height() / 12;
-    const int o = qMax(1, f.pixelSize() / 18);  // shadow offset
-    int y = height() - bottomMargin - fm.descent();
+    const QString line1 = lines.at(0);
+    const QString line2 = lines.size() > 1 ? lines.at(1) : QString();
 
-    for (int i = lines.size() - 1; i >= 0; --i) {
-        const QString &display = lines.at(i);
-        const int textW = fm.horizontalAdvance(display);
+    // Reveal: m_currentText is a prefix of the full text, so line 1 shows the
+    // visible slice of its own text and line 2 the rest (the +1 is the joining
+    // space between the two halves).
+    const int visLen = m_currentText.length();
+    const int vis1 = qBound(0, visLen, line1.length());
+    const int vis2 = qBound(0, visLen - (line1.length() + 1), line2.length());
+
+    const int lineH = fm.height();
+    const int gap = qMax(2, px / 6);
+    const int bottomMargin = height() / 12;
+    const int pad = qMax(2, px / 8);
+    // Bottom-anchored, both slots reserved: line 1 always sits directly above
+    // line 2, so the block never jumps while it fills in.
+    const int top1 = height() - bottomMargin - 2 * lineH - gap;
+    const int top2 = height() - bottomMargin - lineH;
+
+    auto drawLine = [&](const QString &full, int vis, int top) {
+        QString shown = (vis > 0) ? full.left(vis) : QString();
+        while (shown.endsWith(QLatin1Char(' ')))
+            shown.chop(1);                  // no dangling space
+        if (shown.isEmpty())
+            return;
+        const int textW = fm.horizontalAdvance(shown);
         const int x = (width() - textW) / 2;
 
-        // Shadow: thin black outline for readability on any background.
-        p.setPen(QColor(0, 0, 0, 200));
-        for (int dx = -o; dx <= o; ++dx)
-            for (int dy = -o; dy <= o; ++dy)
-                if (dx || dy)
-                    p.drawText(x + dx, y + dy, display);
+        if (m_background) {
+            // Optional (settings): light black box per line, like YouTube's
+            // background style.
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(8, 8, 8, 150));
+            const int radius = qMax(2, px / 10);
+            p.drawRoundedRect(
+                QRect(x - pad, top - pad, textW + 2 * pad, lineH + 2 * pad),
+                radius, radius);
+            p.setBrush(Qt::NoBrush);
+        }
 
-        // Main text: white.
+        // White text so it stays readable on any video. With the background box
+        // ON we just add a light drop shadow. With the box OFF we use YouTube's
+        // own "outline" edge style: a black outline around each glyph, stroke
+        // width = font size / 16 (APK `athc`: this.p = 0.0625f * textSize), drawn
+        // under the white fill.
+        if (!m_background) {
+            QPainterPath path;
+            path.addText(x, top + fm.ascent(), f, shown);
+            QPen pen(Qt::black);
+            pen.setWidthF(qMax(1.0, px / 16.0));   // YouTube: textSize * 0.0625
+            pen.setJoinStyle(Qt::RoundJoin);
+            p.setPen(pen);
+            p.setBrush(Qt::NoBrush);
+            p.drawPath(path);
+            p.setPen(Qt::NoPen);
+            p.setBrush(Qt::white);
+            p.drawPath(path);
+            p.setBrush(Qt::NoBrush);
+            return;
+        }
+
+        const int so = qMax(1, px / 16);
+        p.setPen(QColor(0, 0, 0, 165));
+        p.drawText(x + so, top + fm.ascent() + so, shown);
+
         p.setPen(Qt::white);
-        p.drawText(x, y, display);
+        p.drawText(x, top + fm.ascent(), shown);
+    };
 
-        y -= lineH;
-    }
+    drawLine(line1, vis1, top1);
+    drawLine(line2, vis2, top2);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

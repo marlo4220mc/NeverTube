@@ -3281,18 +3281,48 @@ loaded the WebVTT with `sub-add` and it produced a **visible FPS drop**
 (libass + OSD texture, plus `mpv_render_context_render()` stall warnings), so
 it was reverted. Today mpv never receives a `sub-add`; the CC button downloads
 the VTT (`QNetworkAccessManager`), parses it in memory (`vtt::parse`, pure) and
-paints the active cue with `QPainter` as white text with a thin black shadow,
-bottom-centre, on a transparent widget child of the `OverlayHost` (a sibling of
-`m_back`). It is **backend-agnostic**: it works identically on mpv (x64) and on
+paints the active cue with `QPainter` as white text on a semi-transparent black
+box, bottom-centre, on a transparent widget child of the `OverlayHost` (a sibling
+of `m_back`). It is **backend-agnostic**: it works identically on mpv (x64) and on
 the Win7 x86 `FfmpegBackend` (which has no libmpv at all), so subtitles are
 REAL on x86, not promised. The old requirement "Win7 x86 must not promise
 subtitle support" is obsolete.
 
-- **Performance**: the 100 ms timer only repaints when the cue index changes
-  (`onTick()` returns without `update()` otherwise); `setPosition()` per player
-  tick just stores a double; the `paintEvent` fires ~1–2×/s and draws one line.
+- **Performance**: the 100 ms timer repaints only when the *visible* text changes
+  (same cue + same revealed words → `onTick()` returns without `update()`);
+  `setPosition()` per player tick just stores a double; the `paintEvent` fires a
+  few times per cue and draws the already-wrapped lines as boxes + text.
   Measured: no FPS drop with CC on, same video/resolution/position. The overlay
   hides with the controls on mini-player detach (`m_overlay->hide()`).
+- **Look** (reverse-engineered from the APK `SubtitleWindowView`/`athc`): font
+  size comes from the video's shorter side via `vtt::captionFontPx` (pure,
+  covered by `--selftest-subtitles`) — **a bit under YouTube's 6.25%**
+  (≈1/24 landscape, ≈1/26 portrait, 12 px floor) because the raw YouTube size
+  read too large here. **Default is bare white text with NO background box**, drawn
+  with YouTube's own **"outline" edge**: a **black outline around each glyph**
+  whose stroke width is `fontSize / 16` (APK `athc`: `this.p = 0.0625f *
+  textSize`) under the white fill, so it reads over any footage; the box is opt-in from Settings → Subtitles
+  (`subtitle_background=on`, a light `rgba(8,8,8,.59)` box per line, rounded
+  corners, snug padding). The size is scaled by `vtt::captionScaleForSize`
+  (`small` 0.85 / `normal` 1.0 / `large` 1.2, also pure and covered). The layout
+  is a **FIXED two lines** (`vtt::splitTwoLines`, pure/covered): line 1 is the
+  **first half** of the cue (the older, already-spoken words) and line 2 the
+  **second half** (the words still being generated as the speaker talks) — the
+  user asked for exactly this, YouTube-style "old on top, new below". Both slots
+  are always reserved and bottom-anchored, so the block never jumps or scrolls.
+  The split is done on the FULL cue once (`vtt::captionWrapWidth` bounds each half
+  so neither overflows; it narrows to ≈2/3 of the width in landscape / ≈9/13 in
+  portrait to match YouTube's characters-per-line), then the spoken prefix is
+  revealed across both slots. YouTube's own values: edge type
+  `none`, foreground white, background black, `subtitle_window_padding` 5 dp,
+  corner radius 4 dp.
+- **Word-by-word reveal** (what makes it "look like YT"): YouTube's WebVTT marks
+  the instant each word is spoken (`<00:00:01.500><c> word</c>`). `vtt::parse`
+  keeps those marks as `Cue::segments` and `vtt::visibleTextAt(cue,posMs)` returns
+  the fragments already spoken, so the overlay paints the caption building up
+  while the speaker talks instead of showing the whole line at once. The full cue
+  is split into the two lines first, so the visible slice stays put. Pure, covered
+  by `--selftest-subtitles`.
 - **CC button** (`m_ovSubsBtn`, gear-free Captions icon): born disabled, enabled
   by `captionsReady` when there are tracks, loads on demand (NOT when the video
   opens), toggles off/on, active colour follows `m_subsVisible`.
@@ -3308,14 +3338,26 @@ subtitle support" is obsolete.
   `captionsReady` and RESTORES the CC that was on with the fresh URL.
   `MainWindow::applySubtitleSettings()` (connected to
   `subtitleLanguageChanged`/`subtitleAutoTranslateChanged`) reloads the CC live.
-- **WebVTT**: `vtt::parse` strips inline tags and word-timing marks
-  (`<00:00:00.599><c>...`) and joins multi-line cues with spaces; timings are
-  kept INTACT (YouTube can jump explicitly inside a cue — `vtt::cueAt` keeps the
-  whole cue active). The cue is then **word-wrapped** into as many centred lines
-  as the width needs (`vtt::wrapText`), the way YouTube's Android caption
-  renderer does it with `StaticLayout` — it never elides, so a long phrase no
-  longer ends in `...` (the VTT is never rewritten). Covered by
-  `--selftest-subtitles` (track model + parser + wrap, offline).
+  The **look** is separate and hot: `WatchPage::applySubtitleAppearance()` reads
+  `subtitle_size`/`subtitle_background`, calls the overlay's
+  `setCaptionFontScale`/`setCaptionBackground`, and is wired to
+  `subtitleSizeChanged`/`subtitleBackgroundChanged`; it also runs once when the
+  overlay is created.
+- **Settings → Subtitles** (`settings.section.subtitles`): its own card with
+  language + automatic translation (moved out of PLAYBACK) plus the two look
+  rows, caption size and background box. Pure helpers `vtt::captionScaleForSize`
+  and the option displays live in `settings_page.cpp`; the keys are
+  `subtitle_size` (`small`/`normal`/`large`, default `normal`) and
+  `subtitle_background` (`off`/`on`, default `off`).
+- **WebVTT**: `vtt::parse` strips inline formatting tags and KEEPS the
+  word-timing marks (`<00:00:00.599><c>...`) as `Cue::segments`; multi-line cues
+  are joined with spaces and the timings are kept INTACT (YouTube can jump
+  explicitly inside a cue — `vtt::cueAt` keeps the whole cue active). The cue is
+  then **word-wrapped** into as many centred lines as the width needs
+  (`vtt::wrapText`), the way YouTube's Android caption renderer does it with
+  `StaticLayout` — it never elides, so a long phrase no longer ends in `...`
+  (the VTT is never rewritten). Covered by `--selftest-subtitles` (track model +
+  parser + wrap + reveal, offline).
 - The `subtitlesSupported`/`addSubtitleTrack`/`clearSubtitleTracks`/
   `setSubVisibility` backend API still exists in the code but CC does not use
   it; `MpvBackend` has no `sub-ass-override`/`sub-ass-style-overrides` options.

@@ -149,6 +149,12 @@ public slots:
     // those settings change in Ajustes.
     void applySubtitleSettings();
 
+    // Applies the "look" of the CC overlay (size + background box) from the
+    // persistent settings ("subtitle_size", "subtitle_background"). Separate
+    // from applySubtitleSettings() because it does not touch the track/URL.
+    // Called from MainWindow when those settings change in Ajustes.
+    void applySubtitleAppearance();
+
     // Re-applies the composed labels (title, channel/subscribe buttons, meta line,
     // queue counter, quality tooltip) in the active language. Called by MainWindow
     // when the language changes; the static chrome is live-bound.
