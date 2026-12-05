@@ -207,7 +207,7 @@ HomePage::HomePage(Yt *yt, SubscriptionsRepo *subs, HistoryRepo *history,
     bodyLayout->removeWidget(m_homeChips);
     bodyLayout->removeWidget(m_homeTitle);
     bodyLayout->removeWidget(m_homeGrid);
-    const int homeTop = bodyLayout->indexOf(m_feedGrid) + 1;
+    const int homeTop = bodyLayout->indexOf(m_busy) + 1;
     bodyLayout->insertWidget(homeTop, m_homeChips);
     bodyLayout->insertWidget(homeTop + 1, m_homeTitle);
     bodyLayout->insertWidget(homeTop + 2, m_homeGrid);
@@ -811,29 +811,35 @@ void HomePage::buildHomeSections(const QVector<HomeSection> &sections)
         shelf.grid->showVideos(shelf.videos, VideoListView::GridMode);
         m_homeShelves.append(shelf);
 
-        auto *chip = new QPushButton(m_homeChips);
-        chip->setObjectName(QStringLiteral("homeChip"));
-        chip->setText(i == 0 ? nt::tr("home.forYou")
-                             : (section.title.isEmpty() ? nt::tr("home.all")
-                                                        : section.title));
-        chip->setCheckable(true);
-        chip->setChecked(i == 0);
-        const int shelfIndex = m_homeShelves.size() - 1;
-        connect(chip, &QPushButton::clicked, this, [this, shelfIndex]() {
-            if (shelfIndex < 0 || shelfIndex >= m_homeShelves.size())
-                return;
-            QWidget *target = m_homeShelves.at(shelfIndex).title;
-            m_scroll->ensureWidgetVisible(target, 0, 12);
-            for (int i = 0; i < m_homeChipsButtons.size(); ++i)
-                m_homeChipsButtons.at(i)->setChecked(i == shelfIndex);
-        });
-        m_homeChipsLayout->insertWidget(m_homeChipsLayout->count() - 1, chip);
-        m_homeChipsButtons.append(chip);
+
     }
     for (const HomeShelfUi &shelf : std::as_const(m_homeShelves)) {
         adjustGridHeight(shelf.grid);
         shelf.title->setVisible(true);
         shelf.grid->setVisible(true);
+    }
+
+    // Only these two top-level destinations are interactive. Individual
+    // YouTube shelves remain ordinary content, not navigation chips.
+    if (!m_homeShelves.isEmpty()) {
+        auto addChip = [this](const QString &text, QWidget *target,
+                              bool active) {
+            auto *chip = new QPushButton(m_homeChips);
+            chip->setObjectName(QStringLiteral("homeChip"));
+            chip->setText(text);
+            chip->setCheckable(true);
+            chip->setChecked(active);
+            connect(chip, &QPushButton::clicked, this, [this, target]() {
+                m_scroll->ensureWidgetVisible(target, 0, 12);
+                for (QPushButton *button : std::as_const(m_homeChipsButtons))
+                    button->setChecked(button == sender());
+            });
+            m_homeChipsLayout->insertWidget(
+                m_homeChipsLayout->count() - 1, chip);
+            m_homeChipsButtons.append(chip);
+        };
+        addChip(nt::tr("home.forYou"), m_homeTitle, true);
+        addChip(nt::tr("home.myContent"), m_contTitle, false);
     }
     setHomeSectionVisible(!m_homeShelves.isEmpty());
     updateHomeChipStates();
