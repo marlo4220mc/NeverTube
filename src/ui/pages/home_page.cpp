@@ -5,6 +5,7 @@
 #include <QDateTime>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QScrollBar>
 #include <QPixmap>
 #include <QPushButton>
 #include <QRandomGenerator>
@@ -130,6 +131,23 @@ HomePage::HomePage(Yt *yt, SubscriptionsRepo *subs, HistoryRepo *history,
     topRow->addWidget(refresh);
     bodyLayout->addLayout(topRow);
 
+    // The chip rail mirrors the Home proposal: it is compact, scrollable and
+    // populated with the real shelf names returned by YouTube.
+    m_homeChipsScroll = new QScrollArea(this);
+    m_homeChipsScroll->setObjectName(QStringLiteral("homeChipRail"));
+    m_homeChipsScroll->setWidgetResizable(true);
+    m_homeChipsScroll->setFrameShape(QFrame::NoFrame);
+    m_homeChipsScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_homeChipsScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_homeChips = new QWidget;
+    m_homeChipsLayout = new QHBoxLayout(m_homeChips);
+    m_homeChipsLayout->setContentsMargins(0, 2, 0, 2);
+    m_homeChipsLayout->setSpacing(8);
+    m_homeChipsLayout->addStretch(1);
+    m_homeChipsScroll->setWidget(m_homeChips);
+    bodyLayout->addWidget(m_homeChipsScroll);
+    m_homeChipsScroll->hide();
+
     m_busy = new QLabel(this);
     m_busy->setObjectName(QStringLiteral("sectionSub"));
     nt::bindText(m_busy, "common.loading");
@@ -185,6 +203,17 @@ HomePage::HomePage(Yt *yt, SubscriptionsRepo *subs, HistoryRepo *history,
     bodyLayout->addWidget(m_homeTitle);
     bodyLayout->addWidget(m_homeGrid);
 
+    // Put the real YouTube recommendation surface first. The legacy page was
+    // ordered as Continue/Discover/Subscriptions/Recommended; the redesign
+    // makes "Para ti" the primary content directly below the chip rail.
+    bodyLayout->removeWidget(m_homeTitle);
+    bodyLayout->removeWidget(m_homeGrid);
+    bodyLayout->removeWidget(m_homeChipsScroll);
+    const int homeTop = bodyLayout->indexOf(m_busy) + 1;
+    bodyLayout->insertWidget(homeTop, m_homeChipsScroll);
+    bodyLayout->insertWidget(homeTop + 1, m_homeTitle);
+    bodyLayout->insertWidget(homeTop + 2, m_homeGrid);
+
     outer->addWidget(m_scroll);
 
     // Home sections fill the whole available width (stretchy cells) with the
@@ -208,6 +237,16 @@ HomePage::HomePage(Yt *yt, SubscriptionsRepo *subs, HistoryRepo *history,
             &HomePage::onDiscoveryAgain);
     connect(m_yt, &Yt::channelVideosFinished, this, &HomePage::onChannelVideos);
     connect(m_yt, &Yt::homeReady, this, &HomePage::onHomeReady);
+    connect(m_yt, &Yt::homeSectionsReady, this,
+            &HomePage::onHomeSectionsReady);
+    connect(m_yt, &Yt::homeMoreSectionsReady, this,
+            &HomePage::onHomeMoreSectionsReady);
+    connect(m_scroll->verticalScrollBar(), &QScrollBar::valueChanged, this,
+            [this](int value) {
+                QScrollBar *bar = m_scroll->verticalScrollBar();
+                if (bar && value >= bar->maximum() - 160)
+                    requestHomeMoreIfNeeded();
+            });
     connect(m_yt, &Yt::radioReady, this, &HomePage::onRadioReady);
     // Every playback writes to the history (PlayerController::playIndex →
     // HistoryRepo::add). Without this connection, going back to Home after
@@ -685,30 +724,172 @@ void HomePage::onFeedDone()
 
 void HomePage::onHomeReady(const QVector<VideoInfo> &videos)
 {
-    NT_DEBUG("E2E home ready count=%d\n", (int)videos.size());
+    // Legacy flat signal is intentionally ignored here. The section signal
+    // carries the real shelf names and drives the redesigned Home.
+    Q_UNUSED(videos);
+}
+
+void HomePage::setHomeSectionVisible(bool visible)
+{
+    m_homeTitle->setVisible(visible);
+    m_homeGrid->setVisible(visible);
+    for (int i = 1; i < m_homeShelves.size(); ++i) {
+        m_homeShelves.at(i).title->setVisible(visible);
+        m_homeShelves.at(i).grid->setVisible(visible);
+    }
+    m_homeChipsScroll->setVisible(visible && !m_homeShelves.isEmpty());
+}
+
+void HomePage::updateHomeChipStates()
+{
+    for (int i = 0; i < m_homeChipsButtons.size(); ++i)
+        m_homeChipsButtons.at(i)->setProperty("active", i == 0);
+    m_homeChips->style()->unpolish(m_homeChips);
+    m_homeChips->style()->polish(m_homeChips);
+}
+
+void HomePage::buildHomeSections(const QVector<HomeSection> &sections)
+{
+    // Rebuild only the dynamic shelf widgets. The first grid/title are the
+    // long-lived widgets created by the page constructor; removing the old
+    // dynamic widgets avoids duplicates when a continuation adds a shelf.
+    for (int i = 1; i < m_homeShelves.size(); ++i) {
+        HomeShelfUi &shelf = m_homeShelves[i];
+        m_bodyLayout->removeWidget(shelf.title);
+        m_bodyLayout->removeWidget(shelf.grid);
+        shelf.title->deleteLater();
+        shelf.grid->deleteLater();
+    }
+    for (QPushButton *button : std::as_const(m_homeChipsButtons)) {
+        m_homeChipsLayout->removeWidget(button);
+        button->deleteLater();
+    }
+    m_homeSections = sections;
+    m_homeShelves.clear();
+    m_home.clear();
+    m_homeChipsButtons.clear();
+
+    // The first shelf is the prominent "Para ti" grid. The remaining shelves
+    // retain their real YouTube titles and are laid out below it.
+    for (int i = 0; i < sections.size(); ++i) {
+        const HomeSection &section = sections.at(i);
+        const QVector<VideoInfo> videos = sanitizeVideos(section.videos);
+        if (videos.isEmpty())
+            continue;
+        HomeShelfUi shelf;
+        if (m_homeShelves.isEmpty()) {
+            shelf.title = m_homeTitle;
+            shelf.grid = m_homeGrid;
+            m_home = videos;
+        } else {
+            shelf.title = new QLabel(m_body);
+            shelf.title->setObjectName(QStringLiteral("sectionTitle"));
+            shelf.grid = new VideoListView(m_thumbs, m_body);
+            shelf.grid->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+            shelf.grid->setGridFillWidth(kGridW);
+            shelf.grid->setGridColumns(m_cellColumns);
+            const int at = m_bodyLayout->indexOf(m_homeTitle);
+            m_bodyLayout->insertWidget(at + m_homeShelves.size() * 2,
+                                       shelf.title);
+            m_bodyLayout->insertWidget(at + m_homeShelves.size() * 2 + 1,
+                                       shelf.grid);
+            connect(shelf.grid, &VideoListView::videoActivated, this,
+                    [this, shelf](int index, const VideoInfo &) {
+                        emit openRequested(shelf.videos, index);
+                    });
+        }
+        shelf.videos = videos;
+        shelf.title->setText(i == 0 ? nt::tr("home.forYou")
+                                    : (section.title.isEmpty()
+                                           ? nt::tr("home.recommended")
+                                           : section.title));
+        shelf.grid->showVideos(shelf.videos, VideoListView::GridMode);
+        m_homeShelves.append(shelf);
+
+        auto *chip = new QPushButton(m_homeChips);
+        chip->setObjectName(QStringLiteral("homeChip"));
+        chip->setText(i == 0 ? nt::tr("home.forYou")
+                             : (section.title.isEmpty() ? nt::tr("home.all")
+                                                        : section.title));
+        chip->setCheckable(true);
+        chip->setChecked(i == 0);
+        const int shelfIndex = m_homeShelves.size() - 1;
+        connect(chip, &QPushButton::clicked, this, [this, shelfIndex]() {
+            if (shelfIndex < 0 || shelfIndex >= m_homeShelves.size())
+                return;
+            QWidget *target = m_homeShelves.at(shelfIndex).title;
+            m_scroll->ensureWidgetVisible(target, 0, 12);
+            for (int i = 0; i < m_homeChipsButtons.size(); ++i)
+                m_homeChipsButtons.at(i)->setChecked(i == shelfIndex);
+        });
+        m_homeChipsLayout->insertWidget(m_homeChipsLayout->count() - 1, chip);
+        m_homeChipsButtons.append(chip);
+    }
+    for (const HomeShelfUi &shelf : std::as_const(m_homeShelves)) {
+        adjustGridHeight(shelf.grid);
+        shelf.title->setVisible(true);
+        shelf.grid->setVisible(true);
+    }
+    setHomeSectionVisible(!m_homeShelves.isEmpty());
+    updateHomeChipStates();
+    m_layoutTimer->start();
+}
+
+void HomePage::appendHomeSections(const QVector<HomeSection> &sections)
+{
+    for (const HomeSection &incoming : sections) {
+        const QVector<VideoInfo> videos = sanitizeVideos(incoming.videos);
+        if (videos.isEmpty())
+            continue;
+        int index = -1;
+        for (int i = 0; i < m_homeSections.size(); ++i) {
+            if (m_homeSections.at(i).title == incoming.title) {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0) {
+            m_homeSections.append({incoming.title, incoming.subtitle, videos});
+            buildHomeSections(m_homeSections);
+            continue;
+        }
+        m_homeSections[index].videos += videos;
+        m_homeSections[index].videos = sanitizeVideos(
+            m_homeSections[index].videos);
+    }
+    if (!m_homeSections.isEmpty())
+        buildHomeSections(m_homeSections);
+}
+
+void HomePage::requestHomeMoreIfNeeded()
+{
+    if (m_homeBusy || m_homeMoreBusy || m_homeShelves.isEmpty())
+        return;
+    m_homeMoreBusy = true;
+    m_yt->homeMore();
+}
+
+void HomePage::onHomeSectionsReady(const QVector<HomeSection> &sections)
+{
     m_homeBusy = false;
-    const QVector<VideoInfo> fresh = sanitizeVideos(videos);
-    if (!fresh.isEmpty()) {
-        m_home = fresh;
+    m_homeMoreBusy = false;
+    if (!sections.isEmpty()) {
+        buildHomeSections(sections);
+        m_home.clear();
+        for (const HomeShelfUi &shelf : std::as_const(m_homeShelves))
+            m_home += shelf.videos;
         m_homeFetchedAt = nowMs();
         saveSection(QLatin1String(kCacheSecHome), m_home);
-        m_homeGrid->showVideos(m_home, VideoListView::GridMode);
-        adjustGridHeight(m_homeGrid);
-        const bool vis = !m_home.isEmpty();
-        m_homeTitle->setVisible(vis);
-        m_homeGrid->setVisible(vis);
-        NT_DEBUG("E2E home setVisible=%d height=%d visible=%d\n", vis, m_homeGrid->height(), m_homeGrid->isVisible());
-        // Recalculate heights after the layout settles
-        m_layoutTimer->start();
-    } else {
-        // Failed/empty refresh: the previously cached section is kept (memory
-        // and UI), without replacing it with an empty one nor touching
-        // fetched_at.
-        NT_DEBUG("E2E home vacío: se conserva la sección anterior n=%d\n",
-                 (int)m_home.size());
     }
     refreshBusy();
     ensureDiscover();
+}
+
+void HomePage::onHomeMoreSectionsReady(const QVector<HomeSection> &sections)
+{
+    m_homeMoreBusy = false;
+    if (!sections.isEmpty())
+        appendHomeSections(sections);
 }
 
 // 4) 🎲 Discover: PERSISTENT source (SQLite). Opening Home NEVER generates

@@ -577,6 +577,15 @@ QPushButton#channelBtn:hover { background: #1F1F1F; }
    WITHOUT FRAME (user rule, same as Me gusta / No me gusta): the border goes
    transparent and the :focus stays transparent, because the
    global QPushButton:focus paints it in the accent and pressing showed a red ring. */
+QPushButton#homeChip {
+    background: #1F1F1F; color: @TEXT@; border: 1px solid transparent;
+    border-radius: 8px; padding: 7px 14px; font-size: 13px;
+}
+QPushButton#homeChip:hover { background: @HOVER@; }
+QPushButton#homeChip:checked { background: @TEXT@; color: #0F0F0F; }
+QPushButton#homeChip:focus { border-color: @ACCENT@; }
+QScrollArea#homeChipRail { background: transparent; }
+
 QPushButton#actionChip {
     background: #1F1F1F; border: 1px solid transparent; border-radius: 22px;
     padding: 0;

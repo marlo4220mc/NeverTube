@@ -11,7 +11,8 @@
 class QLabel;
 class QPushButton;
 class QTimer;
-class QTimer;
+class QHBoxLayout;
+class QScrollArea;
 class QVBoxLayout;
 class DiscoverRepo;
 class HistoryRepo;
@@ -91,6 +92,8 @@ private slots:
     void onChannelVideos(const QVector<VideoInfo> &videos);
     void onFeedDone();
     void onHomeReady(const QVector<VideoInfo> &videos);
+    void onHomeSectionsReady(const QVector<HomeSection> &sections);
+    void onHomeMoreSectionsReady(const QVector<HomeSection> &sections);
     void onRadioReady(const QString &videoId, const QVector<VideoInfo> &videos);
     void onDiscoveryAgain();
 
@@ -103,6 +106,11 @@ private:
     void maybeRefreshLiveStatus(const VideoInfo &v);
     void onLiveDetailReady(const VideoInfo &video);
     void loadSections();    void loadFeed();
+    void buildHomeSections(const QVector<HomeSection> &sections);
+    void appendHomeSections(const QVector<HomeSection> &sections);
+    void requestHomeMoreIfNeeded();
+    void setHomeSectionVisible(bool visible);
+    void updateHomeChipStates();
     void requestNextChannel();
     // Signature of the subscription set (sorted ids). Persisted after building
     // the feed; if it differs upon entering Home, the cached feed went stale
@@ -174,6 +182,20 @@ private:
     VideoListView *m_feedGrid;
     QLabel *m_homeTitle;
     VideoListView *m_homeGrid;
+    QWidget *m_homeHeader = nullptr;
+    QScrollArea *m_homeChipsScroll = nullptr;
+    QWidget *m_homeChips = nullptr;
+    QHBoxLayout *m_homeChipsLayout = nullptr;
+    QPushButton *m_homeMoreBtn = nullptr;
+    QVector<QPushButton *> m_homeChipsButtons;
+    struct HomeShelfUi {
+        QLabel *title = nullptr;
+        VideoListView *grid = nullptr;
+        QVector<VideoInfo> videos;
+    };
+    QVector<HomeShelfUi> m_homeShelves;
+    QVector<HomeSection> m_homeSections;
+    bool m_homeMoreBusy = false;
     QLabel *m_discTitle;
     QPushButton *m_discMoreBtn;
     VideoListView *m_discGrid;
