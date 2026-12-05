@@ -19,6 +19,7 @@
 #include "../../updater/update_check.h"
 #include "../confirm_dialog.h"
 #include "../theme.h"
+#include "../motion.h"
 
 static const char *kGridDensityKey = "grid_density";
 static const char *kThumbSizeKey = "thumb_size";
@@ -151,6 +152,21 @@ static QString subtitleBackgroundDisplay(const QString &code)
     return code == QLatin1String("on")
         ? nt::tr("settings.subtitleBackground.on")
         : nt::tr("settings.subtitleBackground.off");
+}
+
+// "Reducir movimiento" (Settings → Interface): "on"/"off". It is the switch of
+// nt::motion::setReduced (see motion.h): when on, every animation of the app
+// runs with duration 0.
+static QStringList reduceMotionOptions()
+{
+    return {QStringLiteral("off"), QStringLiteral("on")};
+}
+
+static QString reduceMotionDisplay(const QString &code)
+{
+    return code == QLatin1String("on")
+        ? nt::tr("settings.reduceMotion.on")
+        : nt::tr("settings.reduceMotion.off");
 }
 
 // Maximum volume (mpv "volume-max"): 100% by default, 150/175/200 available
@@ -754,6 +770,21 @@ void SettingsPage::buildUI()
                 emit languageChanged(code);
             });
     }
+
+    // "Reducir movimiento": the app's animation switch (see motion.h). The
+    // default mirrors the environment (NEVERTUBE_REDUCE_MOTION), which the
+    // offline/screenshot runs set, so the row never lies about the state.
+    addOptionRow(
+        nt::tr("settings.reduceMotion"), reduceMotionOptions(),
+        m_settings->getString(QStringLiteral("ui_reduce_motion"),
+                              nt::motion::reduced() ? QStringLiteral("on")
+                                                    : QStringLiteral("off")),
+        reduceMotionDisplay,
+        [this](const QString &code) {
+            m_settings->set(QStringLiteral("ui_reduce_motion"), code);
+            emit reduceMotionChanged(code == QLatin1String("on"));
+        },
+        nt::tr("settings.reduceMotionNote"), QStringLiteral("reduce_motion"));
 
     // --- DOWNLOADS ---
     addSectionTitle(nt::tr("settings.section.downloads"));

@@ -146,6 +146,16 @@ private:
     void setupNav();
     void setupMiniBar();
     void updateMiniPlayer();
+    // A short fade-in of `page` when it becomes the current one (transition
+    // between tabs of the rail). It is skipped for the video surface (it holds
+    // the QOpenGLWidget) and when motion is reduced; the effect is removed on
+    // finish so the page does not keep rendering through a pixmap. See
+    // ui/motion.h.
+    void fadeInPage(QWidget *page);
+    // Slide of the mini player: it grows from 0 to its natural height on the
+    // way in (the layout honours maximumHeight) and disappears at once on the
+    // way out. Instant when motion is reduced. See ui/motion.h.
+    void animateMiniBar(bool show);
     void updateDownloadPlaybackState();
     // Persists player volume and mute in the settings DB
     // (keys "volume" / "volume_muted"), to re-apply them on the
@@ -316,6 +326,11 @@ private:
     QStackedWidget *m_pages = nullptr;
 
     QWidget *m_miniBar = nullptr;
+    // Intent of the last updateMiniPlayer: whether the bar SHOULD be shown. It
+    // is what triggers the slide (show/hide is a transition, not a state that
+    // updateMiniPlayer reasserts on every phase change), so the entrance is not
+    // restarted while the video plays.
+    bool m_miniBarShown = false;
     // Slot in the mini bar where the live PlayerWidget is embedded (reparent),
     // with the static thumbnail as fallback when there is no video.
     QWidget *m_miniVideoHost = nullptr;

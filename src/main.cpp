@@ -28,6 +28,7 @@
 #include "ui/pages/search_page.h"
 #include "ui/comment_list.h"
 #include "ui/theme.h"
+#include "ui/motion.h"
 #include "yt.h"
 #include "yt_innertube.h"
 #include "sabr/sabr_selftest.h"
@@ -725,6 +726,10 @@ int main(int argc, char *argv[])
         return playerSelfTest() ? 0 : 1;
     }
 
+    if (args.contains(QLatin1String("--selftest-motion"))) {
+        return nt::motion::motionSelfTest() ? 0 : 1;
+    }
+
     if (args.contains(QLatin1String("--selftest-innertube"))) {
         return innertubeSelfTest() ? 0 : 1;
     }
@@ -759,6 +764,7 @@ int main(int argc, char *argv[])
             bool sawFolder = false;
             bool sawConnections = false;
             bool sawUpdate = false;
+            bool sawReduceMotion = false;
             for (QPushButton *b : page->findChildren<QPushButton *>()) {
                 const QString kind =
                     b->property("downloadSetting").toString();
@@ -766,6 +772,8 @@ int main(int argc, char *argv[])
                     sawFolder = true;
                 if (kind == QLatin1String("connections"))
                     sawConnections = true;
+                if (kind == QLatin1String("reduce_motion"))
+                    sawReduceMotion = true;
                 if (b->property("updateAction").toString()
                     == QLatin1String("check"))
                     sawUpdate = true;
@@ -774,6 +782,10 @@ int main(int argc, char *argv[])
                          sawFolder ? "OK" : "FAIL");
             std::fprintf(stderr, "SETTINGS-PAGE %s: hay fila de conexiones\n",
                          sawConnections ? "OK" : "FAIL");
+            // "Reducir movimiento" (Interface): the switch of nt::motion.
+            std::fprintf(stderr,
+                         "SETTINGS-PAGE %s: hay fila de reducir movimiento\n",
+                         sawReduceMotion ? "OK" : "FAIL");
             // The About section now carries the version (from CMake) and the
             // button of the updater: the manual check lives there.
             std::fprintf(stderr, "SETTINGS-PAGE %s: hay boton de actualizaciones\n",
@@ -785,7 +797,8 @@ int main(int argc, char *argv[])
             std::fprintf(stderr,
                          "SETTINGS-PAGE %s: la version mostrada es la del build\n",
                          sawVersion ? "OK" : "FAIL");
-            ok = sawFolder && sawConnections && sawUpdate && sawVersion;
+            ok = sawFolder && sawConnections && sawUpdate && sawVersion
+                 && sawReduceMotion;
         }
         // The menu of the download with the codec of the REAL setting: the
         // one that is marked is the default.

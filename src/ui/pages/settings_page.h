@@ -58,6 +58,8 @@ signals:
     // ("small" | "normal" | "large") and the per-line background box.
     void subtitleSizeChanged(const QString &code);
     void subtitleBackgroundChanged(bool enabled);
+    // "Reducir movimiento" (Settings → Interface): applies nt::motion::setReduced.
+    void reduceMotionChanged(bool enabled);
     // The folder of the downloads changed (empty = the default one).
     void downloadFolderChanged(const QString &folder);
     // The number of connections of the downloader changed.

@@ -4,6 +4,7 @@
 #include "downloader/download_settings.h"
 #include "reels_filter.h"
 #include "system_media.h"
+#include "ui/motion.h"
 #include "youtube_url.h"
 #include "data_transfer.h"
 
@@ -44,6 +45,9 @@
 #include <QFileInfo>
 #include <QFile>
 #include <QFrame>
+#include <QGraphicsOpacityEffect>
+#include <QPropertyAnimation>
+#include <QEasingCurve>
 #include <QPointer>
 #include <QProcess>
 #include <QSqlError>
@@ -588,6 +592,16 @@ MainWindow::MainWindow(QWidget *parent)
     contentLay->setSpacing(0);
 
     m_pages = new QStackedWidget(central);
+    // Reduced motion (Settings → Interface) is applied BEFORE the pages are
+    // built, so SettingsPage's row and the very first transition already honour
+    // the stored value. An unwritten setting keeps the environment default
+    // (NEVERTUBE_REDUCE_MOTION), which is what the offline/screenshot runs set.
+    {
+        const QString stored = m_settings.getString(
+            QStringLiteral("ui_reduce_motion"),
+            nt::motion::reduced() ? QStringLiteral("on") : QStringLiteral("off"));
+        nt::motion::setReduced(stored == QLatin1String("on"));
+    }
     m_home = new HomePage(m_yt, &m_subs, &m_history, &m_discoverRadios,
                           &m_videoCache, m_homeThumbs, &m_settings,
                           &m_homeCache, this);
@@ -812,6 +826,11 @@ MainWindow::MainWindow(QWidget *parent)
             this, [this](const QString &) { if (m_watch) m_watch->applySubtitleAppearance(); });
     connect(m_settingsPage, &SettingsPage::subtitleBackgroundChanged,
             this, [this](bool) { if (m_watch) m_watch->applySubtitleAppearance(); });
+    // Reduced motion (Settings → Interface): flips the single switch used by
+    // every animation. Running animations are not cancelled; the next ones are
+    // instant. See ui/motion.h.
+    connect(m_settingsPage, &SettingsPage::reduceMotionChanged,
+            this, [](bool on) { nt::motion::setReduced(on); });
     // Maximum volume: applies the cap to mpv hot. Since the current volume is
     // capped to 100 in persistVolume, enabling >100 leaves the visible volume
     // AT its value (≤100) and the overlay slider readjusts itself.
@@ -1505,6 +1524,12 @@ MainWindow::MainWindow(QWidget *parent)
                 }
                 updateMiniPlayer();
                 updateDownloadPlaybackState();
+                // Tab transition: fade the destination page in. Index 3 is the
+                // video surface (it holds the QOpenGLWidget); an opacity effect
+                // there would composite the GL frame and break playback, so it
+                // is skipped. See fadeInPage/ui/motion.h.
+                if (index != 3)
+                    fadeInPage(m_pages->widget(index));
             });
     connect(&m_player, &PlayerController::phaseChanged, this,
             [this](const QString &phase) {
@@ -2215,6 +2240,34 @@ void MainWindow::setupNav()
 
 }
 
+void MainWindow::fadeInPage(QWidget *page)
+{
+    if (!page || nt::motion::reduced())
+        return;
+    const int ms = nt::motion::duration(160);
+    if (ms <= 0)
+        return;
+    // Clean restart: a previous effect (or an interrupted fade) must not be
+    // stacked. setGraphicsEffect(nullptr) deletes the old one.
+    page->setGraphicsEffect(nullptr);
+    auto *eff = new QGraphicsOpacityEffect(page);
+    eff->setOpacity(0.0);
+    page->setGraphicsEffect(eff);
+    auto *anim = new QPropertyAnimation(eff, "opacity", page);
+    anim->setDuration(ms);
+    anim->setStartValue(0.0);
+    anim->setEndValue(1.0);
+    anim->setEasingCurve(nt::motion::effects());
+    // The effect is REMOVED when the fade ends (not only left at opacity 1):
+    // keeping it would force the page to render through an offscreen pixmap
+    // for the rest of the session, which costs memory and hurts scrolling.
+    connect(anim, &QPropertyAnimation::finished, page, [page, eff]() {
+        if (page->graphicsEffect() == eff)
+            page->setGraphicsEffect(nullptr);
+    });
+    anim->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
 void MainWindow::onNavButton(int index)
 {
     m_lastTab = m_currentTab;
@@ -2407,6 +2460,40 @@ bool miniPlayerShouldShow(bool active, bool onPlayerPage, bool shortsSession)
 }
 } // namespace
 
+void MainWindow::animateMiniBar(bool show)
+{
+    if (!m_miniBar)
+        return;
+    // The height the layout wants. maximumHeight constrains a widget without
+    // changing its sizeHint, so reading it while the bar is collapsed is safe.
+    const int full = m_miniBar->sizeHint().height();
+    if (!show) {
+        // The exit is instant: a bar that shrinks away would resize the pages
+        // (and their scroll positions) under the pointer for the whole
+        // animation. Restore the cap so the next entrance starts clean.
+        m_miniBar->setVisible(false);
+        m_miniBar->setMaximumHeight(QWIDGETSIZE_MAX);
+        return;
+    }
+    m_miniBar->setMaximumHeight(QWIDGETSIZE_MAX);
+    if (nt::motion::reduced() || full <= 0) {
+        m_miniBar->setVisible(true);
+        return;
+    }
+    m_miniBar->setMaximumHeight(0);
+    m_miniBar->setVisible(true);
+    auto *anim = new QPropertyAnimation(m_miniBar, "maximumHeight", m_miniBar);
+    anim->setDuration(nt::motion::duration(180));
+    anim->setStartValue(0);
+    anim->setEndValue(full);
+    anim->setEasingCurve(nt::motion::spatial());
+    connect(anim, &QPropertyAnimation::finished, m_miniBar, [this]() {
+        if (m_miniBar)
+            m_miniBar->setMaximumHeight(QWIDGETSIZE_MAX);
+    });
+    anim->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
 void MainWindow::updateMiniPlayer()
 {
     const bool watching = m_pages && m_pages->currentIndex() == 3;
@@ -2420,8 +2507,10 @@ void MainWindow::updateMiniPlayer()
              show ? 1 : 0, m_pages ? m_pages->currentIndex() : -1,
              m_player.isActive() ? 1 : 0,
              m_player.phase().toUtf8().constData());
-    if (m_miniBar)
-        m_miniBar->setVisible(show);
+    if (m_miniBar && show != m_miniBarShown) {
+        m_miniBarShown = show;
+        animateMiniBar(show);
+    }
     if (m_home)
         m_home->setMiniPlayerVisible(show);
     updateDownloadPlaybackState();

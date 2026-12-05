@@ -198,6 +198,8 @@ add_executable(nevertube
   src/ui/scan.h
   src/ui/theme.cpp
   src/ui/theme.h
+  src/ui/motion.cpp
+  src/ui/motion.h
   src/ui/format.cpp
   src/ui/format.h
   src/ui/icons.cpp
