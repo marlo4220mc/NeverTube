@@ -509,6 +509,7 @@ jobs:
                            '--selftest-ump', '--selftest-sabr-proto',
                            '--selftest-sabr-cache',
                            '--selftest-functional-offline',
+                           '--selftest-subtitles',
                            '--selftest-data-transfer')) {
             $rc = Invoke-Selftest $t
             if ($rc -ne 0) { exit $rc }
