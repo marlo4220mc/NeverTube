@@ -120,6 +120,59 @@ int cueAt(const QVector<Cue> &cues, double posMs)
     return -1;
 }
 
+QVector<QString> wrapText(const QString &text, int maxWidth,
+                          const std::function<int(const QString &)> &advance)
+{
+    QVector<QString> lines;
+    const QString simplified = text.simplified();
+    if (simplified.isEmpty())
+        return lines;
+    if (maxWidth <= 0) {
+        lines.append(simplified);
+        return lines;
+    }
+
+    const QStringList words =
+        simplified.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    QString cur;
+    auto flush = [&]() {
+        if (!cur.isEmpty()) {
+            lines.append(cur);
+            cur.clear();
+        }
+    };
+
+    for (const QString &word : words) {
+        // A word that cannot fit even on its own line: break it by characters
+        // (StaticLayout's WrapAtWordBoundaryOrAnywhere) so nothing is lost.
+        if (advance(word) > maxWidth) {
+            flush();
+            QString piece;
+            for (const QChar ch : word) {
+                const QString next = piece + ch;
+                if (!piece.isEmpty() && advance(next) > maxWidth) {
+                    lines.append(piece);
+                    piece = ch;
+                } else {
+                    piece = next;
+                }
+            }
+            cur = piece;
+            continue;
+        }
+        const QString candidate =
+            cur.isEmpty() ? word : cur + QLatin1Char(' ') + word;
+        if (!cur.isEmpty() && advance(candidate) > maxWidth) {
+            lines.append(cur);
+            cur = word;
+        } else {
+            cur = candidate;
+        }
+    }
+    flush();
+    return lines;
+}
+
 }  // namespace vtt
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -232,32 +285,42 @@ void SubtitleOverlay::paintEvent(QPaintEvent *)
 
     const QFontMetrics fm(f);
     const int margin = width() / 20;   // horizontal margin (~5%)
-    const int availW = width() - 2 * margin;
+    const int availW = qMax(1, width() - 2 * margin);
 
-    // Build a single display line: join multi-line cue text with spaces.
-    // We keep it as one line so mpv/libass wrap-style issues cannot occur.
-    const QString line = m_currentText.simplified();
+    // Wrap exactly like YouTube's caption renderer (Android StaticLayout): the
+    // cue is broken at word boundaries to the available width and each line is
+    // centred. Nothing is truncated — no more trailing "...".
+    const QVector<QString> lines = vtt::wrapText(
+        m_currentText, availW,
+        [&fm](const QString &s) { return fm.horizontalAdvance(s); });
+    if (lines.isEmpty())
+        return;
 
-    // Elide if the text is wider than the available area.
-    const QString display = fm.elidedText(line, Qt::ElideRight, availW);
-    const int textW = fm.horizontalAdvance(display);
-
-    // Position: bottom centre, 8% up from the bottom edge.
+    // Position: bottom centre, 8% up from the bottom edge; the last line sits
+    // on the baseline and the previous ones stack upwards.
+    const int lineH = fm.height();
     const int bottomMargin = height() / 12;
-    const int x = (width() - textW) / 2;
-    const int y = height() - bottomMargin - fm.descent();
-
-    // Shadow: thin black outline for readability on any background.
-    p.setPen(QColor(0, 0, 0, 200));
     const int o = qMax(1, f.pixelSize() / 18);  // shadow offset
-    for (int dx = -o; dx <= o; ++dx)
-        for (int dy = -o; dy <= o; ++dy)
-            if (dx || dy)
-                p.drawText(x + dx, y + dy, display);
+    int y = height() - bottomMargin - fm.descent();
 
-    // Main text: white.
-    p.setPen(Qt::white);
-    p.drawText(x, y, display);
+    for (int i = lines.size() - 1; i >= 0; --i) {
+        const QString &display = lines.at(i);
+        const int textW = fm.horizontalAdvance(display);
+        const int x = (width() - textW) / 2;
+
+        // Shadow: thin black outline for readability on any background.
+        p.setPen(QColor(0, 0, 0, 200));
+        for (int dx = -o; dx <= o; ++dx)
+            for (int dy = -o; dy <= o; ++dy)
+                if (dx || dy)
+                    p.drawText(x + dx, y + dy, display);
+
+        // Main text: white.
+        p.setPen(Qt::white);
+        p.drawText(x, y, display);
+
+        y -= lineH;
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

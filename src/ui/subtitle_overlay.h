@@ -5,6 +5,7 @@
 #include <QTimer>
 #include <QVector>
 #include <QWidget>
+#include <functional>
 
 namespace vtt {
 
@@ -25,14 +26,24 @@ QVector<Cue> parse(const QByteArray &data);
 // whole cue stays active.
 int cueAt(const QVector<Cue> &cues, double posMs);
 
+// Word-wraps text to maxWidth using advance() to measure a candidate string
+// (e.g. QFontMetrics::horizontalAdvance). Mirrors YouTube's caption renderer
+// (Android StaticLayout): it breaks at word boundaries and hard-breaks a single
+// overlong word anywhere, so NO text is ever dropped and no "..." is appended.
+// The measure is injected, so the function is pure and --selftest-subtitles
+// covers it offline.
+QVector<QString> wrapText(const QString &text, int maxWidth,
+                          const std::function<int(const QString &)> &advance);
+
 }  // namespace vtt
 
 // SubtitleOverlay: Qt-side subtitle renderer for the player's transparent
-// overlay.  It draws a single line of white text with a thin black shadow
-// at the bottom centre of the video — no libass, no mpv OSD, no extra
-// render passes.  The timer fires from the main thread only when the cue
-// index actually changes, so at rest (same cue or no subtitle) there is no
-// work at all.
+// overlay.  It word-wraps the active cue into centred lines (like YouTube's
+// caption renderer) and draws them as white text with a thin black shadow at
+// the bottom centre of the video — no libass, no mpv OSD, no extra render
+// passes.  The timer fires from the main thread only when the cue index
+// actually changes, so at rest (same cue or no subtitle) there is no work at
+// all.
 class SubtitleOverlay : public QWidget
 {
     Q_OBJECT

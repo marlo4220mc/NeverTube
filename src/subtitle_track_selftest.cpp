@@ -1,6 +1,7 @@
 #include "subtitle_track.h"
 #include "ui/subtitle_overlay.h"
 #include <QJsonObject>
+#include <QStringList>
 #include <cstdio>
 
 namespace {
@@ -69,6 +70,29 @@ bool subtitleTrackSelfTest()
           "vtt: acepta M:SS.mmm");
     check(vtt::parse(QByteArray("WEBVTT\n\n")).isEmpty(),
           "vtt: payload vacío no produce cues");
+
+    // ── Word wrap (the overlay paints like YouTube's StaticLayout) ──────
+    // Every character is 10 units wide, so maxWidth 70 fits "uno dos"
+    // (7 chars = 70) but not "uno dos tres" (12 chars).
+    auto advance10 = [](const QString &s) { return int(s.size()) * 10; };
+    const QVector<QString> wrapped =
+        vtt::wrapText(QLatin1String("uno dos tres cuatro cinco"), 70, advance10);
+    check(wrapped == QVector<QString>({QLatin1String("uno dos"),
+                                       QLatin1String("tres"),
+                                       QLatin1String("cuatro"),
+                                       QLatin1String("cinco")}),
+          "wrap: parte por palabras al ancho disponible, sin recortar");
+    check(QStringList(wrapped.cbegin(), wrapped.cend()).join(QLatin1Char(' '))
+              == QLatin1String("uno dos tres cuatro cinco"),
+          "wrap: no pierde ni un carácter");
+    check(vtt::wrapText(QLatin1String("corto"), 999, advance10)
+              == QVector<QString>({QLatin1String("corto")}),
+          "wrap: si cabe, deja una sola línea sin \"...\"");
+    check(vtt::wrapText(QLatin1String("abcdefghij"), 40, advance10)
+              == QVector<QString>({QLatin1String("abcd"),
+                                   QLatin1String("efgh"),
+                                   QLatin1String("ij")}),
+          "wrap: palabra más larga que la línea se parte, no se pierde");
 
     // ── pickSubtitleSource (the translation logic) ────────────────────────
     // YouTube only translates isTranslatable tracks (usually ASR), so when

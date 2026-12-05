@@ -3311,9 +3311,11 @@ subtitle support" is obsolete.
 - **WebVTT**: `vtt::parse` strips inline tags and word-timing marks
   (`<00:00:00.599><c>...`) and joins multi-line cues with spaces; timings are
   kept INTACT (YouTube can jump explicitly inside a cue — `vtt::cueAt` keeps the
-  whole cue active). One display line, elided with `...` if wider than the
-  overlay (the VTT is never rewritten). Covered by `--selftest-subtitles`
-  (track model + parser, offline).
+  whole cue active). The cue is then **word-wrapped** into as many centred lines
+  as the width needs (`vtt::wrapText`), the way YouTube's Android caption
+  renderer does it with `StaticLayout` — it never elides, so a long phrase no
+  longer ends in `...` (the VTT is never rewritten). Covered by
+  `--selftest-subtitles` (track model + parser + wrap, offline).
 - The `subtitlesSupported`/`addSubtitleTrack`/`clearSubtitleTracks`/
   `setSubVisibility` backend API still exists in the code but CC does not use
   it; `MpvBackend` has no `sub-ass-override`/`sub-ass-style-overrides` options.
