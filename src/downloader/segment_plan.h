@@ -132,6 +132,22 @@ qint64 contentLengthOf(const QString &url);
 QVector<Range> rangesFromSidx(const QByteArray &box, qint64 rangeStart,
                               double *totalDurationOut);
 
+// Merges CONSECUTIVE fragments until each one is close to `targetBytes`.
+//
+// The sidx of a real video gives fragments of ~60 KB (measured), so a
+// download at 20 MB/s asks 300+ times per second and YouTube punishes that
+// rate by leaving requests without an answer (0 bytes for 12 s). The unit of
+// the request has to be the SIZE, not the fragment: the same track moves at
+// full speed when it is asked for ~8 MB at a time (measured: 8 MB runs at
+// 14 MB/s and 16 MB drops to 0.36 MB/s), so consecutive fragments are joined
+// up to `targetBytes` and the requests fall by ~100x without touching the
+// bytes that end on the disk (the merge is contiguous, so the order and the
+// resulting file are identical).
+//
+// A fragment that is ALONE larger than `targetBytes` is left as it is: it
+// cannot be split without an index of its own.
+QVector<Range> mergeRanges(const QVector<Range> &ranges, qint64 targetBytes);
+
 // The fragments of a track that has NO index (a WebM/Opus one: its clusters
 // are not indexed). The resource is cut in pieces of `chunkBytes` and the
 // pieces are put back together in order.

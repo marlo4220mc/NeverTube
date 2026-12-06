@@ -237,6 +237,30 @@ QVector<Range> rangesWithoutIndex(qint64 contentLength, qint64 chunkBytes)
     return out;
 }
 
+QVector<Range> mergeRanges(const QVector<Range> &ranges, qint64 targetBytes)
+{
+    if (ranges.isEmpty() || targetBytes <= 0)
+        return ranges;
+    QVector<Range> out;
+    out.reserve(ranges.size());
+    Range current = ranges.first();
+    for (int i = 1; i < ranges.size(); ++i) {
+        const Range &next = ranges.at(i);
+        // Only CONTIGUOUS pieces are merged: joining across a gap would ask
+        // for bytes that are not media (and the file would carry them).
+        if (next.start == current.end + 1
+            && current.size() + next.size() <= targetBytes) {
+            current.end = next.end;
+            current.duration += next.duration;
+            continue;
+        }
+        out.append(current);
+        current = next;
+    }
+    out.append(current);
+    return out;
+}
+
 QVector<Range> rangesFromSidx(const QByteArray &box, qint64 rangeStart,
                               double *totalDurationOut)
 {

@@ -189,6 +189,13 @@ private:
                             const DownloadTransport::Response &r);
     bool writeFile(const QString &path, const QByteArray &data);
     QString fragmentPath(const QString &track, int index) const;
+    // Revalidates the "already done" marks of a track against the ranges that
+    // were just built. The merge of consecutive fragments moves the
+    // boundaries, so a mark of a previous plan can point at a fragment that
+    // no longer exists or that has another size; keeping it would assemble a
+    // file with mismatched pieces. A mark whose file on disk is missing or
+    // does not have the size of its new range is dropped and asked again.
+    void pruneStaleDone(const QString &track, const QVector<Range> &ranges);
     // Writes the resource: the init segment first (it is the header of the
     // file) and then the fragments IN ORDER (the order is what makes it a
     // playable stream).

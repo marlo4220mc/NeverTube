@@ -496,6 +496,67 @@ bool downloadPlanSelfTest()
     check(dl::rangesFromSidx(QByteArray(), 0, nullptr).isEmpty(),
           "un indice vacio no da fragmentos");
 
+    // --- the merge of consecutive fragments ---
+    //
+    // The sidx gives ~60 KB fragments (measured), and asking for them one by
+    // one is 300+ requests per second that YouTube punishes. Consecutive
+    // fragments are joined up to the target size, never across a gap.
+    {
+        QVector<dl::Range> small;
+        for (int i = 0; i < 5; ++i) {
+            dl::Range r;
+            r.start = qint64(i) * 1000;
+            r.end = r.start + 999;      // 1 KB each
+            r.duration = 1.0;
+            small.append(r);
+        }
+        const QVector<dl::Range> merged = dl::mergeRanges(small, 3000);
+        check(merged.size() == 2, "5 fragmentos de 1 KB se juntan en 2 de 3 KB");
+        if (merged.size() == 2) {
+            check(merged.at(0).start == 0 && merged.at(0).end == 2999,
+                  "el primero cubre los tres primeros fragmentos");
+            check(merged.at(1).start == 3000 && merged.at(1).end == 4999,
+                  "el segundo cubre los dos que quedan");
+            check(qAbs(merged.at(0).duration - 3.0) < 0.01,
+                  "la duracion del fragmento juntado se suma");
+        }
+        check(dl::mergeRanges(small, 100000).size() == 1,
+              "un objetivo grande junta TODO lo contiguo en uno");
+
+        // A gap is never crossed: the bytes in the middle are not media.
+        QVector<dl::Range> withGap;
+        auto addRange = [&withGap](qint64 start, qint64 end) {
+            dl::Range r;
+            r.start = start;
+            r.end = end;
+            withGap.append(r);
+        };
+        addRange(0, 999);
+        addRange(1000, 1999);
+        addRange(3000, 3999);   // a 1 KB hole before this one
+        addRange(4000, 4999);
+        const QVector<dl::Range> gapped = dl::mergeRanges(withGap, 100000);
+        check(gapped.size() == 2, "un hueco NO se cruza al juntar");
+        if (gapped.size() == 2)
+            check(gapped.at(0).end + 1 < gapped.at(1).start,
+                  "los dos fragmentos quedan separados por el hueco");
+
+        // A single fragment larger than the target is left as it is.
+        QVector<dl::Range> big;
+        dl::Range b;
+        b.start = 0;
+        b.end = 9 * 1024 * 1024;
+        big.append(b);
+        check(dl::mergeRanges(big, 3000).size() == 1
+                  && dl::mergeRanges(big, 3000).first().end == b.end,
+              "un fragmento mayor que el objetivo queda intacto");
+
+        check(dl::mergeRanges(QVector<dl::Range>(), 3000).isEmpty(),
+              "sin fragmentos el merge esta vacio");
+        check(dl::mergeRanges(small, 0).size() == small.size(),
+              "un objetivo <= 0 no junta nada");
+    }
+
     // The size from the clen of the URL.
     check(dl::contentLengthOf(QStringLiteral("https://x/v?clen%3D12345")) == 12345,
           "el clen de la URL se lee");

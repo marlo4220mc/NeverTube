@@ -35,6 +35,12 @@ constexpr qint64 kIndexWindowBytes = 16 * 1024;
 // at 14 MB/s).
 constexpr qint64 kChunkBytes = 2 * 1024 * 1024;
 
+// The ceiling of a merged request. Consecutive fragments of the sidx are
+// joined up to here: the per-request throttle budget is ~8 MB (measured: 8 MB
+// at 14 MB/s, 16 MB at 0.36 MB/s), so 6 MB stays at full speed with a margin
+// and the number of requests falls ~100x against the ~60 KB fragments.
+constexpr qint64 kMergeTargetBytes = 6 * 1024 * 1024;
+
 // How long stop() waits for the thread of the transports to finish its
 // cleanup. The posted work only aborts sockets and deletes objects: it does
 // not wait for the network, so this is a ceiling, not a delay.
@@ -602,6 +608,16 @@ void DownloadJob::pumpArrival()
                         ranges = rangesWithoutIndex(tr.contentLength,
                                                     kChunkBytes);
                     }
+                    // The sidx gives one fragment per DASH subsegment (~60 KB
+                    // measured): asking for them one by one is 300+ requests
+                    // per second, and YouTube punishes that rate. Consecutive
+                    // fragments are joined up to kMergeTargetBytes, well under
+                    // the ~8 MB ceiling where a request is throttled.
+                    const int rawFragments = int(ranges.size());
+                    ranges = mergeRanges(ranges, kMergeTargetBytes);
+                    NT_DEBUG("E2E dl %s fragmentos=%d->%d\n",
+                             track.toUtf8().constData(),
+                             rawFragments, int(ranges.size()));
                     if (track == QLatin1String("video")) {
                         m_videoRanges = ranges;
                         m_videoDone = QVector<bool>(ranges.size(), false);
@@ -611,6 +627,9 @@ void DownloadJob::pumpArrival()
                         m_audioDone = QVector<bool>(ranges.size(), false);
                         m_audioSizes = QVector<qint64>(ranges.size(), 0);
                     }
+                    // The boundaries moved: a mark of the previous plan points
+                    // at a fragment that no longer exists or has another size.
+                    pruneStaleDone(track, ranges);
                     m_arrival.done();
                     if (m_arrival.takeFinished())
                         startNext();
@@ -625,6 +644,31 @@ void DownloadJob::pumpArrival()
 QString DownloadJob::fragmentPath(const QString &track, int index) const
 {
     return fragmentPathIn(m_tempDir, track, index);
+}
+
+void DownloadJob::pruneStaleDone(const QString &track,
+                                 const QVector<Range> &ranges)
+{
+    const bool video = (track == QLatin1String("video"));
+    QVector<int> kept;
+    kept.reserve(m_alreadyDone.size());
+    for (int mark : std::as_const(m_alreadyDone)) {
+        const bool isVideo = mark >= 0;
+        if (isVideo != video) {
+            kept.append(mark);  // the other track's marks are untouched
+            continue;
+        }
+        const int index = isVideo ? mark : (-mark - 2);
+        if (index < 0 || index >= ranges.size())
+            continue;  // the old plan had more fragments: dropped
+        const QFileInfo info(fragmentPath(track, index));
+        // The size on the disk is the truth: a fragment of the previous plan
+        // has another size and must NOT be counted as done.
+        if (!info.exists() || info.size() != ranges.at(index).size())
+            continue;
+        kept.append(mark);
+    }
+    m_alreadyDone = kept;
 }
 
 bool DownloadJob::writeFile(const QString &path, const QByteArray &data)
