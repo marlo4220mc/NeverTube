@@ -374,6 +374,64 @@ QVector<Suggestion> parseSuggestBody(const QByteArray &body)
     return out;
 }
 
+// Visible text of a run, with the REAL destination when the run is a link.
+//
+// YouTube elides long links in descriptions: it shows
+// "https://www.facebook.com/p/Vaguens-61..." in run.text while the full URL
+// lives in navigationEndpoint (measured with the VISIONOS /next: text
+// "https://www.facebook.com/p/Vaguens-61..." vs url
+// "https://www.facebook.com/p/Vaguens-61557970452388/?_rdr"). The description
+// was built from run.text alone, so the auto-linkified "<a href>" pointed at
+// the TRUNCATED URL and the click went nowhere. Three endpoint shapes carry a
+// real destination for a URL-shaped run:
+//   - urlEndpoint.url                          (external: facebook, instagram…)
+//   - browseEndpoint.canonicalBaseUrl/browseId (a YouTube channel)
+//   - watchEndpoint.videoId                    (a YouTube video, shown as youtu.be)
+// When the visible text IS a link, the real URL replaces it, so label and
+// destination are the same real link; a run that only POINTS elsewhere (e.g.
+// "estas indicaciones" -> a help article) keeps its label.
+QString realUrlOf(const QJsonObject &run)
+{
+    const QJsonObject nav = run.value(QStringLiteral("navigationEndpoint"))
+                                .toObject();
+    const QString ext = nav.value(QStringLiteral("urlEndpoint"))
+                            .toObject()
+                            .value(QStringLiteral("url"))
+                            .toString();
+    if (!ext.isEmpty())
+        return ext;
+    const QJsonObject browse = nav.value(QStringLiteral("browseEndpoint"))
+                                   .toObject();
+    const QString canonical =
+        browse.value(QStringLiteral("canonicalBaseUrl")).toString();
+    if (!canonical.isEmpty())
+        return QStringLiteral("https://www.youtube.com") + canonical;
+    const QString browseId = browse.value(QStringLiteral("browseId")).toString();
+    if (!browseId.isEmpty())
+        return QStringLiteral("https://www.youtube.com/channel/") + browseId;
+    const QString videoId = nav.value(QStringLiteral("watchEndpoint"))
+                                .toObject()
+                                .value(QStringLiteral("videoId"))
+                                .toString();
+    if (!videoId.isEmpty())
+        return QStringLiteral("https://www.youtube.com/watch?v=") + videoId;
+    return QString();
+}
+
+QString runTextOf(const QJsonObject &run)
+{
+    const QString text = run.value(QStringLiteral("text")).toString();
+    const QString url = realUrlOf(run);
+    if (url.isEmpty())
+        return text;
+    const QString trimmed = text.trimmed();
+    const bool looksLikeUrl =
+        trimmed.startsWith(QLatin1String("http://"), Qt::CaseInsensitive)
+        || trimmed.startsWith(QLatin1String("https://"), Qt::CaseInsensitive)
+        || trimmed.startsWith(QLatin1String("www."), Qt::CaseInsensitive);
+    return looksLikeUrl ? url : text;
+}
+
 } // namespace
 
 // Minimal HTTP/HTTPS client that forces IPv4 connections while keeping SNI
@@ -2399,8 +2457,7 @@ void Innertube::parseCurrentDetail(const QJsonObject &root, QString *title,
                              do_.value(QStringLiteral("runs")).toArray()) {
                             if (!description->isEmpty() && !description->endsWith('\n'))
                                 *description += QLatin1Char('\n');
-                            *description +=
-                                r.toObject().value(QStringLiteral("text")).toString();
+                            *description += runTextOf(r.toObject());
                         }
                     }
                     return;
@@ -2443,8 +2500,7 @@ void Innertube::parseCurrentDetail(const QJsonObject &root, QString *title,
                      do_.value(QStringLiteral("runs")).toArray()) {
                     if (!description->isEmpty() && !description->endsWith('\n'))
                         *description += QLatin1Char('\n');
-                    *description +=
-                        r.toObject().value(QStringLiteral("text")).toString();
+                    *description += runTextOf(r.toObject());
                 }
             }
             return;
@@ -5198,7 +5254,8 @@ void Innertube::handlePlaylist(const QString &playlistId, bool ok,
 
 namespace {
 
-// Text of a node (simpleText or runs).
+// Text of a node (simpleText or runs). For runs that are links, the visible
+// elided text is replaced by the real URL (see runTextOf).
 QString homeTextOf(const QJsonValue &val)
 {
     const QJsonObject o = val.toObject();
@@ -5208,7 +5265,7 @@ QString homeTextOf(const QJsonValue &val)
     const QJsonArray runs = o.value(QStringLiteral("runs")).toArray();
     QString t;
     for (const QJsonValue &r : runs)
-        t += r.toObject().value(QStringLiteral("text")).toString();
+        t += runTextOf(r.toObject());
     return t;
 }
 
@@ -7631,6 +7688,104 @@ void Innertube::loadHlsCacheFromDisk()
         e.fetchedAtMs = 0;
         m_hlsCache.insert(videoId, e);
     }
+}
+
+// OFFLINE and deterministic regression of the description links: YouTube
+// elides long links in the description (run.text) while the full destination
+// lives in navigationEndpoint (urlEndpoint.url, browseEndpoint.canonicalBaseUrl
+// or watchEndpoint.videoId). The parser must publish the FULL url so that the
+// auto-linkified "<a href>" points at the real link instead of the truncated
+// one, without touching runs whose visible text is a label (not a URL).
+bool descriptionLinksSelfTest()
+{
+    auto urlRun = [](const QString &text, const QString &extUrl) {
+        QJsonObject o{{QStringLiteral("text"), text}};
+        if (!extUrl.isEmpty()) {
+            o.insert(QStringLiteral("navigationEndpoint"),
+                     QJsonObject{{QStringLiteral("urlEndpoint"),
+                                  QJsonObject{{QStringLiteral("url"), extUrl}}}});
+        }
+        return o;
+    };
+    auto browseRun = [](const QString &text, const QString &baseUrl) {
+        return QJsonObject{
+            {QStringLiteral("text"), text},
+            {QStringLiteral("navigationEndpoint"),
+             QJsonObject{{QStringLiteral("browseEndpoint"),
+                          QJsonObject{{QStringLiteral("canonicalBaseUrl"),
+                                       baseUrl}}}}}};
+    };
+    auto watchRun = [](const QString &text, const QString &videoId) {
+        return QJsonObject{
+            {QStringLiteral("text"), text},
+            {QStringLiteral("navigationEndpoint"),
+             QJsonObject{{QStringLiteral("watchEndpoint"),
+                          QJsonObject{{QStringLiteral("videoId"), videoId}}}}}};
+    };
+    struct Case
+    {
+        QJsonObject run;
+        QString want;
+        const char *why;
+    };
+    const Case cases[] = {
+        {urlRun(QStringLiteral("https://www.facebook.com/p/Vaguens-61..."),
+                QStringLiteral(
+                    "https://www.facebook.com/p/Vaguens-61557970452388/?_rdr")),
+         QStringLiteral("https://www.facebook.com/p/Vaguens-61557970452388/?_rdr"),
+         "urlEndpoint recortado con ... -> url completa"},
+        {urlRun(QStringLiteral("https://www.instagram.com/losvaguens/"),
+                QStringLiteral("https://www.instagram.com/losvaguens/")),
+         QStringLiteral("https://www.instagram.com/losvaguens/"),
+         "urlEndpoint entero -> misma url"},
+        {urlRun(QStringLiteral("estas indicaciones"),
+                QStringLiteral("//support.google.com/youtube/answer/2807622?hl=es")),
+         QStringLiteral("estas indicaciones"),
+         "etiqueta (no url) -> se conserva"},
+        {urlRun(QStringLiteral("www.example.com/algo-largo..."),
+                QStringLiteral("https://www.example.com/algo-largo-y-completo")),
+         QStringLiteral("https://www.example.com/algo-largo-y-completo"),
+         "prefijo www. -> url completa"},
+        {browseRun(QStringLiteral("https://www.youtube.com/channel/UCnKf..."),
+                   QStringLiteral("/channel/UCnKffLrlxXtwC8QMlmimFqA")),
+         QStringLiteral("https://www.youtube.com/channel/UCnKffLrlxXtwC8QMlmimFqA"),
+         "browseEndpoint de canal recortado -> canal completo"},
+        {watchRun(QStringLiteral("https://youtu.be/LJVl4LzsZ4s?si=HCSpp..."),
+                  QStringLiteral("LJVl4LzsZ4s")),
+         QStringLiteral("https://www.youtube.com/watch?v=LJVl4LzsZ4s"),
+         "watchEndpoint (youtu.be) recortado -> video completo"},
+        {QJsonObject{{QStringLiteral("text"), QStringLiteral("un texto cualquiera")}},
+         QStringLiteral("un texto cualquiera"),
+         "sin navigationEndpoint -> texto intacto"},
+    };
+    bool ok = true;
+    for (const Case &c : cases) {
+        const QString got = runTextOf(c.run);
+        if (got != c.want) {
+            std::fprintf(stderr,
+                         "SELFTEST FAIL desc-url (%s): got=[%s] want=[%s]\n",
+                         c.why, got.toUtf8().constData(),
+                         c.want.toUtf8().constData());
+            ok = false;
+        }
+    }
+    // The concatenation used for the description must go through the same
+    // resolver for every run.
+    const QJsonObject node{{QStringLiteral("runs"),
+                            QJsonArray{urlRun(QStringLiteral("seguime en "),
+                                              QString()),
+                                       urlRun(QStringLiteral(
+                                                  "https://x.com/LosVaguens"),
+                                              QStringLiteral(
+                                                  "https://x.com/LosVaguens"))}}};
+    const QString concat = homeTextOf(node);
+    if (concat != QStringLiteral("seguime en https://x.com/LosVaguens")) {
+        std::fprintf(stderr, "SELFTEST FAIL desc-url (concatenacion): [%s]\n",
+                     concat.toUtf8().constData());
+        ok = false;
+    }
+    std::fprintf(stderr, "SELFTEST desc-url -> %s\n", ok ? "OK" : "FAIL");
+    return ok;
 }
 
 bool innertubeSelfTest()

@@ -871,6 +871,14 @@ private:
 // Returns true if the whole chain responds with HLS and heights.
 bool innertubeSelfTest();
 
+// OFFLINE and deterministic: the resolution of description links. YouTube
+// elides long links in run.text and keeps the full destination in
+// navigationEndpoint (urlEndpoint.url, browseEndpoint.canonicalBaseUrl or
+// watchEndpoint.videoId); the parser must publish the FULL url so the
+// auto-linkified "<a href>" points at the real link. Runs whose visible text
+// is a label (not a URL) are left untouched.
+bool descriptionLinksSelfTest();
+
 // Diagnostic probe of the real Home (POST /browse, browseId FEwhat_to_watch).
 // It is NOT the app's Home and does NOT touch HomePage nor the player: it only investigates
 // whether the Home endpoint responds for the existing clients (VISIONOS

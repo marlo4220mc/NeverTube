@@ -734,6 +734,12 @@ int main(int argc, char *argv[])
         return innertubeSelfTest() ? 0 : 1;
     }
 
+    if (args.contains(QLatin1String("--selftest-desc-url"))) {
+        // OFFLINE and deterministic: description links (run.text elided by
+        // YouTube vs the real destination in navigationEndpoint).
+        return descriptionLinksSelfTest() ? 0 : 1;
+    }
+
     if (args.contains(QLatin1String("--selftest-av1hls"))) {
         return av1HlsSelfTest() ? 0 : 1;
     }
