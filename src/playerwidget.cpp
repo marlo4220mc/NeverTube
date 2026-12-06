@@ -32,6 +32,17 @@
 // early instead of waiting a minute of silence).
 static constexpr qint64 kAudioDetectMs = 25000;
 
+// The SABR session is served by the app's own loopback HTTP server (HlsServer
+// on 127.0.0.1) as "<origin>/sabr/<sid>/master.m3u8" (yt.cpp). It has no
+// YouTube CDN fast-start ramp, so the initial buffer wait (whose reason is
+// closing that ramp, see onVideoHeight) is skipped for it. The direct stream
+// and the fallback used when SABR does not apply (live or blocked videos)
+// keep the wait.
+static bool isSabrStream(const QString &url)
+{
+    return url.contains(QLatin1String("/sabr/"));
+}
+
 PlayerWidget::PlayerWidget(QWidget *parent)
     : QOpenGLWidget(parent)
 {
@@ -173,6 +184,9 @@ void PlayerWidget::playUrl(const QString &url, double startAt)
 {
     if (url.isEmpty() || !m_backend->isValid())
         return;
+    // Remembered for the initial buffer wait: it is skipped for the SABR
+    // stream (served by the app itself on loopback).
+    m_currentUrl = url;
     m_position = 0.0;
     m_duration = 0.0;
     // If the backend consumed the external audio at load (audio-files), the
@@ -476,8 +490,15 @@ void PlayerWidget::onVideoHeight(qint64 height)
     // the stream's real height (at FILE_LOADED it is still 0). Starting with
     // a few seconds of cached content removes the micro-pauses of the first
     // seconds (closing of YouTube's fast-start after the http_multiple ramp).
+    // Skipped for SABR: it is not the CDN stream but a local playlist served
+    // by the app's HlsServer, and SABR already prebuffers its session before
+    // ready(), so the wait would only add startup latency.
     const int nomH = nominalVideoHeight(int(m_videoW), int(m_videoH));
-    if (m_initialBufferSecs > 0.0 && nomH >= 1000
+    const bool sabrStream = isSabrStream(m_currentUrl);
+    if (sabrStream && m_initialBufferSecs > 0.0 && nomH >= 1000)
+        NT_DEBUG("E2E buffer wait skip sabr url=%s\n",
+                 m_currentUrl.toUtf8().constData());
+    if (!sabrStream && m_initialBufferSecs > 0.0 && nomH >= 1000
         && !(m_bufferTimer && m_bufferTimer->isActive())) {
         const double target = m_initialBufferSecs
                               * qMax(1.0, double(nomH) / 1080.0);

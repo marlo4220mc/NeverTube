@@ -75,7 +75,8 @@ public slots:
     // download (QTimer sampling launched on video-params/h). The target scales
     // with resolution (1440p/2160p ask for more margin). It is tolerated with
     // a timeout and aborted if the network falls behind the consumption. secs in
-    // seconds; 0 = off.
+    // seconds; 0 = off. Not applied to the SABR stream (a local playlist served
+    // by the app): it has no CDN fast-start ramp to close.
     void setInitialBufferSecs(double secs);
 
 signals:
@@ -168,6 +169,11 @@ private:
     // next playUrl (audio-files) or, as a fallback, after the file is
     // loaded (attachAudio in fileLoaded).
     QString m_pendingAudioFile;
+    // URL of the stream being played (playUrl). Used to tell the SABR stream
+    // (served by the app's HlsServer on 127.0.0.1) from the direct YouTube
+    // ones: the initial buffer wait compensates the CDN fast-start ramp, which
+    // does not exist for the app-served playlist, so it is skipped there.
+    QString m_currentUrl;
     bool m_hwdecProbed = false;
     // Verdict from the engine's log for the current stream: the engine explicitly
     // says "Using software decoding" even if hwdec-current reports a
