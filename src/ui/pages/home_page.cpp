@@ -104,6 +104,16 @@ HomePage::HomePage(Yt *yt, SubscriptionsRepo *subs, HistoryRepo *history,
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
 
+    // Fixed header: the page title and the chip rail stay put while the
+    // content scrolls. Home keeps a single scroll area (the sections); the
+    // header lives OUTSIDE it, so the buttons never disappear with the scroll.
+    auto *header = new QWidget(this);
+    header->setObjectName(QStringLiteral("homeHeader"));
+    auto *headerLayout = new QVBoxLayout(header);
+    headerLayout->setContentsMargins(14, 14, 14, 6);
+    headerLayout->setSpacing(6);
+    outer->addWidget(header);
+
     m_scroll = new QScrollArea(this);
     m_scroll->setWidgetResizable(true);
     m_scroll->setFrameShape(QFrame::NoFrame);
@@ -112,7 +122,7 @@ HomePage::HomePage(Yt *yt, SubscriptionsRepo *subs, HistoryRepo *history,
 
     auto *bodyLayout = new QVBoxLayout(m_body);
     m_bodyLayout = bodyLayout;
-    bodyLayout->setContentsMargins(14, 14, 14, 20);
+    bodyLayout->setContentsMargins(14, 6, 14, 20);
     bodyLayout->setSpacing(6);
 
     auto *topRow = new QHBoxLayout;
@@ -129,17 +139,17 @@ HomePage::HomePage(Yt *yt, SubscriptionsRepo *subs, HistoryRepo *history,
     topRow->addWidget(title);
     topRow->addStretch(1);
     topRow->addWidget(refresh);
-    bodyLayout->addLayout(topRow);
+    headerLayout->addLayout(topRow);
 
-    // The chip rail mirrors the Home proposal: it is compact, scrollable and
-    // populated with the real shelf names returned by YouTube.
-    m_homeChips = new QWidget(m_body);
+    // The chip rail mirrors the Home proposal: it is compact and populated
+    // with the real shelf names returned by YouTube.
+    m_homeChips = new QWidget(header);
     m_homeChips->setObjectName(QStringLiteral("homeChipRail"));
     m_homeChipsLayout = new QHBoxLayout(m_homeChips);
     m_homeChipsLayout->setContentsMargins(0, 2, 0, 2);
     m_homeChipsLayout->setSpacing(8);
     m_homeChipsLayout->addStretch(1);
-    bodyLayout->addWidget(m_homeChips);
+    headerLayout->addWidget(m_homeChips);
     m_homeChips->hide();
 
     m_busy = new QLabel(this);
@@ -201,14 +211,11 @@ HomePage::HomePage(Yt *yt, SubscriptionsRepo *subs, HistoryRepo *history,
     bodyLayout->addWidget(m_homeTitle);
     bodyLayout->addWidget(m_homeGrid);
 
-    // Personalized/local content stays first. The two navigation chips are
-    // placed at the top, while the YouTube recommendation shelves remain
-    // below Continue/Discover/Subscriptions.
-    bodyLayout->removeWidget(m_homeChips);
+    // Personalized/local content stays first; the YouTube recommendation
+    // shelves go below Continue/Discover/Subscriptions. The chips themselves
+    // live in the fixed header, not here.
     bodyLayout->removeWidget(m_homeTitle);
     bodyLayout->removeWidget(m_homeGrid);
-    const int chipsTop = bodyLayout->indexOf(m_busy) + 1;
-    bodyLayout->insertWidget(chipsTop, m_homeChips);
     const int homeTop = bodyLayout->indexOf(m_feedGrid) + 1;
     bodyLayout->insertWidget(homeTop, m_homeTitle);
     bodyLayout->insertWidget(homeTop + 1, m_homeGrid);
@@ -752,6 +759,18 @@ void HomePage::updateHomeChipStates()
     m_homeChips->style()->polish(m_homeChips);
 }
 
+void HomePage::scrollToSection(QWidget *target)
+{
+    if (!m_scroll || !target || !m_scroll->widget())
+        return;
+    // The chip rail is fixed above the scroll area, so clicking a chip moves
+    // the one general scrollbar until the section title sits at the very top
+    // of the viewport. Home has no nested scrolling: this is the only bar.
+    const int y = target->mapTo(m_scroll->widget(), QPoint(0, 0)).y();
+    QScrollBar *bar = m_scroll->verticalScrollBar();
+    bar->setValue(qBound(bar->minimum(), y - 2, bar->maximum()));
+}
+
 void HomePage::buildHomeSections(const QVector<HomeSection> &sections)
 {
     // Rebuild only the dynamic shelf widgets. The first grid/title are the
@@ -842,7 +861,7 @@ void HomePage::buildHomeSections(const QVector<HomeSection> &sections)
             chip->setCheckable(true);
             chip->setChecked(active);
             connect(chip, &QPushButton::clicked, this, [this, target, chip]() {
-                m_scroll->ensureWidgetVisible(target, 0, 12);
+                scrollToSection(target);
                 for (QPushButton *button : std::as_const(m_homeChipsButtons))
                     button->setChecked(button == chip);
             });

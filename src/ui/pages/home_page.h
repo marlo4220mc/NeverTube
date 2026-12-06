@@ -111,6 +111,9 @@ private:
     void requestHomeMoreIfNeeded();
     void setHomeSectionVisible(bool visible);
     void updateHomeChipStates();
+    // Scrolls the general scroll so the top of `target` sits at the top of
+    // the viewport (the chip was clicked).
+    void scrollToSection(QWidget *target);
     void requestNextChannel();
     // Signature of the subscription set (sorted ids). Persisted after building
     // the feed; if it differs upon entering Home, the cached feed went stale
