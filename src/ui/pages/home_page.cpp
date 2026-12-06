@@ -850,19 +850,13 @@ void HomePage::buildHomeSections(const QVector<HomeSection> &sections)
                 m_homeChipsLayout->count() - 1, chip);
             m_homeChipsButtons.append(chip);
         };
+        // Buttons mirror what the feed actually shows, in the same order. No
+        // hardcoded categories: another country (or another day) returns other
+        // shelves, and its buttons follow automatically. "Mis contenidos" is
+        // the one local group, which always exists as a destination.
         addChip(nt::tr("home.myContent"), m_contTitle, true);
-        addChip(nt::tr("home.forYou"), m_homeTitle, false);
-        addChip(nt::tr("home.latest"), m_homeTitle, false);
-        addChip(nt::tr("home.music"), m_homeTitle, false);
-        addChip(nt::tr("home.cumbia"), m_homeTitle, false);
-        addChip(nt::tr("home.pop"), m_homeTitle, false);
-        addChip(nt::tr("home.live"), m_homeTitle, false);
-        addChip(nt::tr("home.games"), m_homeTitle, false);
-        addChip(nt::tr("home.programming"), m_homeTitle, false);
-        for (int i = 1; i < m_homeShelves.size(); ++i) {
-            const QString title = m_homeShelves.at(i).title->text();
-            addChip(title, m_homeShelves.at(i).title, false);
-        }
+        for (const HomeShelfUi &shelf : std::as_const(m_homeShelves))
+            addChip(shelf.title->text(), shelf.title, false);
     }
     setHomeSectionVisible(!m_homeShelves.isEmpty());
     updateHomeChipStates();
@@ -907,6 +901,12 @@ void HomePage::onHomeSectionsReady(const QVector<HomeSection> &sections)
 {
     m_homeBusy = false;
     m_homeMoreBusy = false;
+    int total = 0;
+    for (const HomeSection &s : sections)
+        total += s.videos.size();
+    NT_DEBUG("E2E home sections=%d videos=%d shelvesAfter=%d\n",
+             static_cast<int>(sections.size()), total,
+             static_cast<int>(m_homeShelves.size()));
     if (!sections.isEmpty()) {
         buildHomeSections(sections);
         m_home.clear();
