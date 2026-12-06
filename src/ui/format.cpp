@@ -131,10 +131,34 @@ QString metaLine(const VideoInfo &v)
 
 QString descriptionHtml(const QString &plain)
 {
-    QString rich = plain.toHtmlEscaped();
-    rich.replace(QLatin1Char('\n'), QStringLiteral("<br>"));
+    // YouTube elides the VISIBLE text of a long link ("https://www.facebook.com/
+    // p/Vaguens-61...") while the link itself goes to the full URL. Measured
+    // against the real /next, the cut is 37 characters followed by "..."; the
+    // parser already publishes the FULL url (see --selftest-desc-url), so the
+    // full url is the href and the label stays short. This is the only place
+    // that turns the plain description into links (Player and Channel), so
+    // both surfaces show the same text and the same destination.
+    constexpr int kUrlLabelChars = 37;
+    const QString accent = nt::accentHex();
     const QRegularExpression urlRe(QStringLiteral(R"((https?://[^\s<]+))"));
-    rich.replace(urlRe, QStringLiteral(
-        "<a href=\"\\1\" style=\"color:%1;\">\\1</a>").arg(nt::accentHex()));
-    return QStringLiteral("<style>a { text-decoration:none; }</style>") + rich;
+    QString out;
+    qsizetype last = 0;
+    QRegularExpressionMatchIterator it = urlRe.globalMatch(plain);
+    while (it.hasNext()) {
+        const QRegularExpressionMatch m = it.next();
+        out += plain.mid(last, m.capturedStart() - last).toHtmlEscaped();
+        const QString url = m.captured(1);
+        const QString label =
+            url.size() > kUrlLabelChars
+                ? url.left(kUrlLabelChars) + QStringLiteral("...")
+                : url;
+        out += QStringLiteral("<a href=\"") + url.toHtmlEscaped()
+               + QStringLiteral("\" style=\"color:") + accent
+               + QStringLiteral(";\">") + label.toHtmlEscaped()
+               + QStringLiteral("</a>");
+        last = m.capturedEnd();
+    }
+    out += plain.mid(last).toHtmlEscaped();
+    out.replace(QLatin1Char('\n'), QStringLiteral("<br>"));
+    return QStringLiteral("<style>a { text-decoration:none; }</style>") + out;
 }

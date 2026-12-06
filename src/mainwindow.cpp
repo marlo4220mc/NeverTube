@@ -4232,6 +4232,27 @@ bool MainWindow::shortsTabSelfTest()
               "la barra conserva el deslizador de progreso");
     }
 
+    // 2a-ter. Description links: YouTube elides the VISIBLE text of a long link
+    // while the link goes to the FULL url. The parser publishes the full url
+    // (--selftest-desc-url) and descriptionHtml keeps it as the href but
+    // shortens the label to 37 chars + "...", so the Player and the Channel
+    // show the short text and the click reaches the real destination.
+    {
+        const QString full = QStringLiteral(
+            "https://www.facebook.com/p/Vaguens-61557970452388/?_rdr");
+        const QString html = descriptionHtml(full);
+        check(html.contains(QStringLiteral("href=\"") + full
+                            + QStringLiteral("\"")),
+              "descripcion: el enlace apunta a la URL completa");
+        check(html.contains(QStringLiteral(
+                  ">https://www.facebook.com/p/Vaguens-61...</a>")),
+              "descripcion: el texto visible queda recortado como en YouTube");
+        const QString shortUrl = QStringLiteral("https://x.com/LosVaguens");
+        check(descriptionHtml(shortUrl).contains(
+                  QStringLiteral(">") + shortUrl + QStringLiteral("</a>")),
+              "descripcion: una URL corta no se recorta");
+    }
+
     // 2b. Rail geometry: the navigation is a VERTICAL rail on the left (the
     // redesign), not the old bottom bar. The shell change is visual, so the
     // only way to regression-test it offline is the geometry: narrow column,

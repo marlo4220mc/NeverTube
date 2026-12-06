@@ -31,7 +31,9 @@ QString metaLine(const VideoInfo &v);
 
 // Description as HTML for a RichText QLabel: escapes the text, turns line
 // breaks into <br> and wraps each URL in an <a> link in the accent color (no
-// underline). It is the SAME HTML in the Player description and in the Channel
-// card — one function, not a copy per surface, so the link color and format
-// never diverge.
+// underline). A URL longer than 37 chars shows its first 37 chars plus "..."
+// (the text YouTube elides) while the href keeps the FULL url, so the short
+// text opens the real destination. It is the SAME HTML in the Player
+// description and in the Channel card — one function, not a copy per surface,
+// so the label, the destination and the color never diverge.
 QString descriptionHtml(const QString &plain);
