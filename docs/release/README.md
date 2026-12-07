@@ -212,11 +212,12 @@ accounts are not being accepted. It is built with the `repo-add` of Ubuntu's
 `pacman-package-manager` (no container) and checked with `pacman` itself in the
 same job — the signed database is fetched, the package is downloaded with its
 signature and verified, and the job fails if pacman ACCEPTS a package that was
-modified or that arrives without its `.sig`. The signature of the package
-travels next to it (`NeverTube-...pkg.tar.zst.sig`) because `--include-sigs`,
-which embeds it in the database, does not exist in every `repo-add`; the
-database is materialized because `repo-add` leaves `nevertube.db` and its
-`.sig` as symlinks and Pages serves files, not symlinks. Users import
+modified or that arrives without its `.sig`. The signature of the package is
+always published next to it (`NeverTube-...pkg.tar.zst.sig`); whether the
+database also embeds it depends on the `repo-add` version (`--include-sigs` does
+not exist in every one), so both are there and pacman verifies whichever it
+finds. The database is materialized because `repo-add` leaves `nevertube.db`
+and its `.sig` as symlinks and Pages serves files, not symlinks. Users import
 `pacman/key.asc` and sign it locally (`pacman-key --lsign-key`), which is what
 makes pacman trust the repository; moving the package to the AUR later only
 means deleting one `[nevertube]` block from `/etc/pacman.conf`.
