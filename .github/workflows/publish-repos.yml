@@ -232,9 +232,11 @@ jobs:
 
       # The pacman repository is the temporary channel while the AUR keeps its
       # registrations closed. It is signed with the same key as the other two,
-      # and the signature of the package travels NEXT TO the package (pacman
-      # downloads `<file>.sig` on its own): `--include-sigs`, which embeds it in
-      # the database, does not exist in every repo-add, and nothing needs it.
+      # and the signature of the package is ALWAYS published next to it
+      # (pacman downloads `<file>.sig` on its own). Whether the database also
+      # embeds it is a detail of the repo-add version -- 6.0.2 does, 7.x only
+      # with `--include-sigs`, which not every repo-add has -- so both are
+      # published and pacman verifies whichever it finds.
       #
       # The database is MATERIALIZED. repo-add leaves nevertube.db,
       # nevertube.files and their .sig as symlinks to the .tar.gz files, and
@@ -291,6 +293,11 @@ jobs:
           # The key exactly as a user receives it, alone in the keyring.
           gpg --homedir "$work/gnupg" --batch --import out/pacman/key.asc
 
+          # pacman runs under sudo: its database and cache are root's, so a
+          # plain rm would leave the step half-cleaned.
+          clean() {
+            sudo rm -rf "$1"
+          }
           write_conf() {
             printf '%s\n' \
               '[options]' \
@@ -345,7 +352,7 @@ jobs:
             fi
             tail -3 "$1"
           }
-          rm -rf "$work/cache-bad"; mkdir -p "$work/cache-bad"
+          clean "$work/cache-bad"; mkdir -p "$work/cache-bad"
           pac --dbpath "$work/db-bad" --cachedir "$work/cache-bad" -Sy >/dev/null
           expect_reject "$work/checksum.log" "checksum|corrupt|damaged|integrity|dañado|integridad"
 
@@ -354,7 +361,9 @@ jobs:
           # silently serves an unsigned package (a gpg call that failed and
           # nobody looked at) is exactly what this refuses to publish.
           echo "== package without its signature =="
-          rm -rf "$work/bad" "$work/db-bad" "$work/cache-bad"
+          clean "$work/bad"
+          clean "$work/db-bad"
+          clean "$work/cache-bad"
           cp -r out/pacman "$work/bad"
           rm -f "$work/bad/x86_64/NeverTube-$VERSION-Arch-Linux-x86_64.pkg.tar.zst.sig"
           write_conf "$work/bad/x86_64"
