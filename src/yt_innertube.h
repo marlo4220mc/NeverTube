@@ -304,7 +304,10 @@ public slots:
     bool consumePrefetchedHls(const QString &videoId,
                               QVector<int> *heightsOut = nullptr,
                               QJsonArray *formatsOut = nullptr,
-                              int *winClientOut = nullptr);
+                              int *winClientOut = nullptr,
+                              QVector<SubtitleTrack> *subtitleTracksOut = nullptr,
+                              QVector<SubtitleTranslation> *translationsOut =
+                                  nullptr);
 
     // Path of the resolution cache (hls+master) JSON file on disk.
     // Public so the application reset can delete it with the
@@ -670,6 +673,13 @@ private:
         QString sabrUrl;
         QString ustreamerConfig;
         QString playerParams;
+        // Captions carried by the /player response (playerCaptionsTracklist
+        // Renderer). A background prefetch never emits captionsReady: it only
+        // fills this entry, and the CC track list used to arrive solely in the
+        // active player path, so a video opened from its hover prefetch had no
+        // subtitles. They are stored here and emitted when the entry is served.
+        QVector<SubtitleTrack> subtitleTracks;
+        QVector<SubtitleTranslation> subtitleTranslations;
     };
     QHash<QString, HlsCacheEntry> m_hlsCache;
     // Single-flight per phase: if there is already an HLS or master request in flight

@@ -724,8 +724,18 @@ void Yt::resolveViaInnertube(const QString &videoId, int maxHeight,
                     QVector<int> heights;
                     QJsonArray formats;
                     int winClient = 0;
-                    innTube->consumePrefetchedHls(videoId, &heights, &formats,
-                                                  &winClient);
+                    QVector<SubtitleTrack> subtitleTracks;
+                    QVector<SubtitleTranslation> subtitleTranslations;
+                    innTube->consumePrefetchedHls(
+                        videoId, &heights, &formats, &winClient,
+                        &subtitleTracks, &subtitleTranslations);
+                    // The prefetched /player carried the caption list; the
+                    // active path emits it from handlePlayerResponse, this
+                    // shortcut never does. Without it, CC stayed disabled on
+                    // videos opened from their hover prefetch.
+                    if (!subtitleTracks.isEmpty())
+                        emit captionsReady(videoId, subtitleTracks,
+                                           subtitleTranslations);
                     if (!heights.isEmpty())
                         emit streamHeightsReady(videoId, heights);
                     if (!formats.isEmpty()) {

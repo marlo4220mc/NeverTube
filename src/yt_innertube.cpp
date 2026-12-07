@@ -1980,6 +1980,17 @@ void Innertube::storePrefetchRoot(const QString &videoId, int maxHeight,
     entry.sabrUrl = sabrUrl;
     entry.ustreamerConfig = ustreamerCfg;
     entry.playerParams = playerParams;
+    // Keep the caption track list so consuming this prefetch (SABR or HLS)
+    // still enables subtitles, exactly as the active player path does.
+    const QJsonObject captionRenderer =
+        root.value(QStringLiteral("captions"))
+            .toObject()
+            .value(QStringLiteral("playerCaptionsTracklistRenderer"))
+            .toObject();
+    entry.subtitleTracks = parseSubtitleTracks(
+        captionRenderer.value(QStringLiteral("captionTracks")).toArray());
+    entry.subtitleTranslations = parseSubtitleTranslations(
+        captionRenderer.value(QStringLiteral("translationLanguages")).toArray());
     m_hlsCache.insert(videoId, entry);
     evictOldCacheEntries();
     NT_DEBUG("E2E innertube prefetch player ok id=%s alturas=%d reel=%d\n",
@@ -7493,6 +7504,14 @@ bool Innertube::serveCachedHls(const QString &videoId, bool allowConsumed,
     const int dur = it->durationSeconds;
     const QString hlsUrl = it->hlsUrl;
     const QVector<int> heights = it->heights;
+    const QVector<SubtitleTrack> subtitleTracks = it->subtitleTracks;
+    const QVector<SubtitleTranslation> subtitleTranslations =
+        it->subtitleTranslations;
+    // Emit the captions the prefetched /player carried BEFORE the stream: the
+    // active path emits them from handlePlayerResponse, which a cached prefetch
+    // never goes through, so without this the CC button stayed disabled.
+    if (!subtitleTracks.isEmpty())
+        emit captionsReady(videoId, subtitleTracks, subtitleTranslations);
     // Emit the cached adaptiveFormats first: Yt can rebuild the edge master
     // without repeating the player POST; if not applicable, hlsReady covers
     // the classic path (fetchMaster).
@@ -7555,10 +7574,10 @@ bool Innertube::fillSabrClientConfig(const QString &videoId,
     return !out->ustreamerConfig.isEmpty();
 }
 
-bool Innertube::consumePrefetchedHls(const QString &videoId,
-                                     QVector<int> *heightsOut,
-                                     QJsonArray *formatsOut,
-                                     int *winClientOut)
+bool Innertube::consumePrefetchedHls(
+    const QString &videoId, QVector<int> *heightsOut, QJsonArray *formatsOut,
+    int *winClientOut, QVector<SubtitleTrack> *subtitleTracksOut,
+    QVector<SubtitleTranslation> *translationsOut)
 {
     auto it = m_hlsCache.find(videoId);
     if (it == m_hlsCache.end())
@@ -7576,6 +7595,10 @@ bool Innertube::consumePrefetchedHls(const QString &videoId,
         *formatsOut = it->adaptiveFormats;
     if (winClientOut)
         *winClientOut = it->clientIndex;
+    if (subtitleTracksOut)
+        *subtitleTracksOut = it->subtitleTracks;
+    if (translationsOut)
+        *translationsOut = it->subtitleTranslations;
     return true;
 }
 
@@ -9284,6 +9307,18 @@ bool prefetchCacheSelfTest()
     fresh.clientIndex = 0;
     fresh.fetchedAtMs = nowMs;
     fresh.consumed = false;
+    // The /player response of a prefetch carries the caption list; it must ride
+    // along with the entry so serving it can emit captionsReady.
+    SubtitleTrack capEs;
+    capEs.languageCode = QStringLiteral("es");
+    capEs.label = QStringLiteral("Español");
+    capEs.baseUrl = QStringLiteral("https://example.invalid/cap-es.vtt");
+    capEs.translatable = true;
+    fresh.subtitleTracks = {capEs};
+    SubtitleTranslation trEn;
+    trEn.languageCode = QStringLiteral("en");
+    trEn.label = QStringLiteral("English");
+    fresh.subtitleTranslations = {trEn};
     tube.m_hlsCache.insert(QStringLiteral("prefVid0001"), fresh);
 
     // 2) Stale prefetch entry (> 15 min old) must NOT hit playIndex.
@@ -9294,6 +9329,10 @@ bool prefetchCacheSelfTest()
     // 3) Already consumed entry must NOT hit allowConsumed=false, MUST hit allowConsumed=true.
     Innertube::HlsCacheEntry used = fresh;
     used.consumed = true;
+    // No captions: served only for a quality switch, where WatchPage already
+    // has the track list; it must not re-emit captionsReady.
+    used.subtitleTracks.clear();
+    used.subtitleTranslations.clear();
     tube.m_hlsCache.insert(QStringLiteral("usedVid0001"), used);
 
     // 4) Prefetching while activeVid01 is in flight must not touch active state.
@@ -9315,6 +9354,17 @@ bool prefetchCacheSelfTest()
                          ++hlsHits;
                          lastHitId = vid;
                      });
+    int captionsHits = 0;
+    QString lastCaptionsId;
+    int captionsTracks = 0;
+    QObject::connect(&tube, &Innertube::captionsReady,
+                     [&](const QString &vid,
+                         const QVector<SubtitleTrack> &tracks,
+                         const QVector<SubtitleTranslation> &) {
+                         ++captionsHits;
+                         lastCaptionsId = vid;
+                         captionsTracks = tracks.size();
+                     });
 
     check(!tube.serveCachedHls(QStringLiteral("staleVid001"), false),
           "stale prefetch (>15m) rejected for fresh playback");
@@ -9330,8 +9380,30 @@ bool prefetchCacheSelfTest()
           "fresh prefetch marked consumed after first playback");
     check(!tube.serveCachedHls(QStringLiteral("prefVid0001"), false),
           "second playback of same entry rejected without forceRefresh");
+    check(captionsHits == 1 && lastCaptionsId == QLatin1String("prefVid0001")
+              && captionsTracks == 1,
+          "serving a prefetch emits its captionsReady (CC enabled on a video "
+          "opened from hover)");
 
-    // 5) sidx cache round-trip.
+    // 5) The SABR prefetch shortcut consumes through consumePrefetchedHls, not
+    //    serveCachedHls; it must hand back the caption tracks as well.
+    Innertube::HlsCacheEntry sabrEntry = fresh;
+    sabrEntry.consumed = false;
+    tube.m_hlsCache.insert(QStringLiteral("sabrVid0001"), sabrEntry);
+    QVector<int> sabrHeights;
+    QJsonArray sabrFormats;
+    int sabrWin = -1;
+    QVector<SubtitleTrack> sabrTracks;
+    QVector<SubtitleTranslation> sabrTrans;
+    check(tube.consumePrefetchedHls(QStringLiteral("sabrVid0001"),
+                                    &sabrHeights, &sabrFormats, &sabrWin,
+                                    &sabrTracks, &sabrTrans)
+              && sabrTracks.size() == 1
+              && sabrTracks.first().languageCode == QLatin1String("es")
+              && sabrTrans.size() == 1,
+          "SABR prefetch consumption carries the caption tracks");
+
+    // 6) sidx cache round-trip.
     QVector<Av1Fragment> frags{{1024, 2.0}, {2048, 2.5}};
     tube.cacheAv1Sidx(QStringLiteral("prefVid0001"), 399, frags, 700);
     QVector<Av1Fragment> gotFrags;
