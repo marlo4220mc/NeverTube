@@ -106,9 +106,9 @@ bool subtitleTrackSelfTest()
 
     // ── Caption size (a bit under YouTube's 6.25% of the shorter side) ──
     check(vtt::captionFontPx(1920, 1080) == 1080 / 24,
-          "size: apaisado ≈4.2% del lado corto");
+          "size: apaisado ~4.2% del lado corto");
     check(vtt::captionFontPx(1080, 1920) == 1080 / 26,
-          "size: vertical ≈3.8% del lado corto");
+          "size: vertical ~3.8% del lado corto");
     check(vtt::captionFontPx(160, 90) == 12,
           "size: suelo de 12 px en ventanas diminutas");
 
@@ -134,7 +134,7 @@ bool subtitleTrackSelfTest()
               && vtt::captionWrapWidth(1920, 1080) > 1920 / 3,
           "wrapWidth: apaisado deja margen, no ocupa todo el ancho");
     check(vtt::captionWrapWidth(1080, 1920) == 738,
-          "wrapWidth: vertical ≈9/13 del ancho");
+          "wrapWidth: vertical ~9/13 del ancho");
     check(vtt::captionWrapWidth(160, 90) == 160,
           "wrapWidth: en ventanas diminutas nunca excede el ancho");
 
