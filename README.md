@@ -74,7 +74,15 @@ There are **two `.deb`** on purpose: 24.04 renamed the Qt5 runtime packages to t
 
 - Debian / Ubuntu: `sudo apt install ./NeverTube-<version>-Ubuntu-24.04-amd64.deb` — apt installs the declared dependencies automatically. On **Ubuntu 22.04 (jammy) and 24.04 (noble)** the package also configures the project's signed APT repository: it installs `/usr/share/keyrings/nevertube-archive-keyring.gpg` (the public key) and writes `/etc/apt/sources.list.d/nevertube.list` with `signed-by=`, so the next `apt update && apt upgrade` receives the new versions. The postinst needs **no network** and does not run `apt update` itself; on any other distribution (Debian, Fedora, an Ubuntu that is neither 22.04 nor 24.04) it prints one warning and leaves apt alone, and uninstalling the package removes the source it added.
 - Fedora: `sudo dnf install ./NeverTube-<version>-Fedora-x86_64.rpm` — dnf resolves the soname requirements (`ffmpeg-free`, or RPM Fusion's ffmpeg if already installed).
-- Arch: `sudo pacman -U NeverTube-<version>-Arch-Linux-x86_64.pkg.tar.zst`
+- Arch: `sudo pacman -U NeverTube-<version>-Arch-Linux-x86_64.pkg.tar.zst`, or add the project's signed repository so `pacman -Syu` keeps it updated (the temporary channel while the AUR keeps its registrations closed: there is no `nevertube` package in the AUR):
+  ```sh
+  curl -fsSL https://marlo4220mc.github.io/NeverTube/pacman/key.asc -o /tmp/nevertube.asc
+  sudo pacman-key --add /tmp/nevertube.asc
+  sudo pacman-key --lsign-key D22DB9BBE7F4EF8FDD13CC9805A7DDE36DCDD33F
+  printf '[nevertube]\nSigLevel = Required DatabaseOptional\nServer = https://marlo4220mc.github.io/NeverTube/pacman/x86_64\n' | sudo tee -a /etc/pacman.conf
+  sudo pacman -Syu && sudo pacman -S nevertube
+  ```
+  The repository is published by `.github/workflows/publish-repos.yml` (see [`docs/release/README.md`](docs/release/README.md), section 6).
 - Flatpak: `flatpak install --user https://marlo4220mc.github.io/NeverTube/flatpak/io.github.marlo4220mc.NeverTube.flatpakref` — one command adds the signed repository and installs the app, so `flatpak update` keeps it current. Alternatively, install the single-file bundle (`flatpak install --user NeverTube-<version>-Linux-Flatpak.flatpak`), which also configures the repository and signature automatically. Permissions, updates and the manual checks are in `packaging/linux/flatpak/README.md`.
 - Windows: run the setup for your system — `NeverTube-<version>-Windows-7-8-x86-Setup.exe` (32-bit Windows 7 / 8 / 8.1), `NeverTube-<version>-Windows-10-11-x86-Setup.exe` (32-bit Windows 10/11) or `NeverTube-<version>-Windows-10-11-x64-Setup.exe` (64-bit Windows 10/11). Each one refuses the other two and tells you which to use; they install the VC++ redistributable they need. The installers are not code-signed, so SmartScreen warns on first run.
 

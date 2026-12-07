@@ -171,22 +171,22 @@ changes, both move together or `sha256sum -c` in the notes stops matching.
 
 ## 6. Publish the package repositories (optional, after the release)
 
-`apt update` / `apt upgrade` and `flatpak update` need a REPOSITORY, and it is
-published by a workflow of its own:
+`apt update` / `apt upgrade`, `flatpak update` and `pacman -Syu` need a
+REPOSITORY, and it is published by a workflow of its own:
 
 ```sh
 gh workflow run publish-repos.yml --ref main -f version=1.0.0
 ```
 
-It downloads the `.deb` files, the Flatpak repository tar and `SHA256SUMS.txt`
-**of that release**, verifies them against it, builds the APT trees
-(`jammy` for 22.04, `noble` for 24.04: the two packages share their name and
-version but not their dependencies), signs them and the Flatpak repository with
-the project's key and commits the result to `gh-pages`, which is what GitHub
-Pages serves. It is not part of `release.yml` on purpose: the release is
-immutable, and a repository that fails to publish must not be able to modify or
-block it. It never rebuilds anything, so what it serves is the bytes that were
-tested.
+It downloads the `.deb` files, the Arch package, the Flatpak repository tar and
+`SHA256SUMS.txt` **of that release**, verifies them against it, builds the APT
+trees (`jammy` for 22.04, `noble` for 24.04: the two packages share their name
+and version but not their dependencies), the pacman tree (`x86_64`), signs them
+and the Flatpak repository with the project's key and commits the result to
+`gh-pages`, which is what GitHub Pages serves. It is not part of `release.yml`
+on purpose: the release is immutable, and a repository that fails to publish
+must not be able to modify or block it. It never rebuilds anything, so what it
+serves is the bytes that were tested.
 
 What ends up served and can be handed to a user:
 
@@ -195,6 +195,7 @@ What ends up served and can be handed to a user:
 | `apt/key.asc` + `apt/dists/{jammy,noble}` | the signed APT repository (the `.deb` configures it by itself) |
 | `flatpak/nevertube.flatpakrepo` | the Flatpak remote, with the public key |
 | `flatpak/io.github.marlo4220mc.NeverTube.flatpakref` | **the one-file installer**: `flatpak install --user <that URL>` adds the remote and installs the app |
+| `pacman/key.asc` + `pacman/x86_64` | the signed pacman repository (one server, `SigLevel = Required DatabaseOptional`) |
 
 The Flatpak part signs the COMMITS of every app/runtime ref (`flatpak
 build-sign`) and regenerates the static deltas from them before signing the
@@ -204,6 +205,21 @@ verification enabled, but no signatures found". The job ends by **installing the
 `.flatpakref` it just wrote** against a copy of the repository served from
 localhost: the branch, the key and the signature are checked by flatpak itself,
 so an installer that points at a branch nobody has cannot be published.
+
+The pacman repository is the temporary channel while the AUR keeps its
+registrations closed: there is no `nevertube` package in the AUR and new
+accounts are not being accepted. It is built with the `repo-add` of Ubuntu's
+`pacman-package-manager` (no container) and checked with `pacman` itself in the
+same job — the signed database is fetched, the package is downloaded with its
+signature and verified, and the job fails if pacman ACCEPTS a package that was
+modified or that arrives without its `.sig`. The signature of the package
+travels next to it (`NeverTube-...pkg.tar.zst.sig`) because `--include-sigs`,
+which embeds it in the database, does not exist in every `repo-add`; the
+database is materialized because `repo-add` leaves `nevertube.db` and its
+`.sig` as symlinks and Pages serves files, not symlinks. Users import
+`pacman/key.asc` and sign it locally (`pacman-key --lsign-key`), which is what
+makes pacman trust the repository; moving the package to the AUR later only
+means deleting one `[nevertube]` block from `/etc/pacman.conf`.
 
 Two things are set up by hand, **once**:
 
