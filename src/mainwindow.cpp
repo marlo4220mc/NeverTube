@@ -937,6 +937,21 @@ MainWindow::MainWindow(QWidget *parent)
     // of showPreviousTab, the "is the player open" check).
     m_pages->addWidget(m_downloadsPage);
 
+    // The stacked pages must NOT dictate the window's minimum width. A
+    // QStackedWidget reports the widest page's minimumSizeHint as its own, and
+    // that became the whole window's minimum: Playlist alone asks for 542 px
+    // (its header is a row of four buttons), so the window refused to shrink
+    // below 614 px (measured). A tiling compositor that forces a tile narrower
+    // than the minimum -- Hyprland does, it ignores the hint -- then kept the
+    // window at 614 px and the content overflowed to the right of the tile.
+    // With the stack Ignored in horizontal, the parent layout ignores that
+    // minimum and lays the pages out at whatever width the content column has;
+    // Qt then compresses the headers (they use Preferred/wordWrap) instead of
+    // pushing them out, and the window follows the tile down to the fixed
+    // chrome (the rail plus the mini player, ~402 px). The vertical policy
+    // stays Preferred: the stack still reports its height minimum.
+    m_pages->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+
     connect(m_home, &HomePage::openRequested, this, &MainWindow::openWatch);
     connect(m_home, &HomePage::resumeRequested, this,
             &MainWindow::openWatchResume);
@@ -4242,6 +4257,49 @@ bool MainWindow::shortsTabSelfTest()
                              .arg(base)));
         window.m_miniTitleFull = saved;
         window.updateMiniTitleElide();
+        QCoreApplication::processEvents();
+    }
+
+    // 2a-quinquies. The window must be able to SHRINK. The stack of pages used
+    // to impose the widest page's minimum (Playlist: 542 px, its four-button
+    // header) as the whole window's, so the window never went below 614 px. On
+    // a tiling compositor that forces a narrower tile (Hyprland ignores the
+    // hint), the window stayed 614 px and the content overflowed to the right.
+    // Now the stack is Ignored and the pages are compressed to the real width.
+    {
+        check(window.m_pages->sizePolicy().horizontalPolicy()
+                  == QSizePolicy::Ignored,
+              "el stack de paginas no impone el minimo de la pagina mas ancha");
+        window.m_pages->setCurrentWidget(window.m_playlist);
+        window.m_miniBar->setVisible(true);
+        window.m_miniTitleFull = QStringLiteral(
+            "Un titulo deliberadamente larguisimo que no cabe en ninguna "
+            "ventana razonable de este programa");
+        window.updateMiniTitleElide();
+        const int before = window.width();
+        window.resize(480, 640);
+        QCoreApplication::processEvents();
+        check(window.width() == 480,
+              qPrintable(QStringLiteral("la ventana si baja a 480 px (real %1)")
+                             .arg(window.width())));
+        auto maxRight = [&](auto &&self, QWidget *w) -> int {
+            if (!w->isVisibleTo(&window))
+                return -1;
+            int m = w->mapTo(&window, QPoint(w->width() - 1, 0)).x();
+            for (QWidget *c : w->findChildren<QWidget *>(
+                     QString(), Qt::FindDirectChildrenOnly))
+                m = qMax(m, self(self, c));
+            return m;
+        };
+        const int right = maxRight(maxRight, &window);
+        check(right <= window.width() - 1,
+              qPrintable(QStringLiteral("nada se sale por la derecha a 480 px "
+                                        "(maxRight=%1, ancho=%2)")
+                             .arg(right)
+                             .arg(window.width())));
+        window.m_miniBar->setVisible(false);
+        window.m_pages->setCurrentWidget(window.m_home);
+        window.resize(before, 640);
         QCoreApplication::processEvents();
     }
 
