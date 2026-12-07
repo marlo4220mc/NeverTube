@@ -57,6 +57,11 @@
   </provides>
 
   <releases>
+    <release version="1.0.2" date="2026-12-06">
+      <description>
+        <p>Subtitles now enable when a video is opened from a card whose player was prefetched on hover. Window resizing no longer overflows on narrow tiles, and the mini player no longer forces a larger minimum width.</p>
+      </description>
+    </release>
     <release version="1.0.1" date="2026-10-30">
       <description>
         <p>New modern media controls overlay, YouTube playlist and mix support in Search, Channels, and Up Next queue.</p>
