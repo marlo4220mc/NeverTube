@@ -502,15 +502,15 @@ bool downloadPlanSelfTest()
     // one is 300+ requests per second that YouTube punishes. Consecutive
     // fragments are joined up to the target size, never across a gap.
     {
-        QVector<dl::Range> small;
+        QVector<dl::Range> ranges1k;
         for (int i = 0; i < 5; ++i) {
             dl::Range r;
             r.start = qint64(i) * 1000;
             r.end = r.start + 999;      // 1 KB each
             r.duration = 1.0;
-            small.append(r);
+            ranges1k.append(r);
         }
-        const QVector<dl::Range> merged = dl::mergeRanges(small, 3000);
+        const QVector<dl::Range> merged = dl::mergeRanges(ranges1k, 3000);
         check(merged.size() == 2, "5 fragmentos de 1 KB se juntan en 2 de 3 KB");
         if (merged.size() == 2) {
             check(merged.at(0).start == 0 && merged.at(0).end == 2999,
@@ -520,7 +520,7 @@ bool downloadPlanSelfTest()
             check(qAbs(merged.at(0).duration - 3.0) < 0.01,
                   "la duracion del fragmento juntado se suma");
         }
-        check(dl::mergeRanges(small, 100000).size() == 1,
+        check(dl::mergeRanges(ranges1k, 100000).size() == 1,
               "un objetivo grande junta TODO lo contiguo en uno");
 
         // A gap is never crossed: the bytes in the middle are not media.
@@ -553,7 +553,7 @@ bool downloadPlanSelfTest()
 
         check(dl::mergeRanges(QVector<dl::Range>(), 3000).isEmpty(),
               "sin fragmentos el merge esta vacio");
-        check(dl::mergeRanges(small, 0).size() == small.size(),
+        check(dl::mergeRanges(ranges1k, 0).size() == ranges1k.size(),
               "un objetivo <= 0 no junta nada");
     }
 
