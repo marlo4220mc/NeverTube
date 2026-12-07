@@ -1,4 +1,4 @@
-name: Publish the package repositories (APT + Flatpak on GitHub Pages)
+name: Publish the package repositories (APT + Flatpak + pacman on GitHub Pages)
 
 # Publishes the package repositories of an ALREADY PUBLISHED release:
 #
@@ -6,6 +6,10 @@ name: Publish the package repositories (APT + Flatpak on GitHub Pages)
 #   https://<user>.github.io/NeverTube/flatpak/   the OSTree repository of the Flatpak,
 #                                                 its nevertube.flatpakrepo and the
 #                                                 io.github.marlo4220mc.NeverTube.flatpakref
+#   https://<user>.github.io/NeverTube/pacman/    the pacman repository (x86_64) and
+#                                                 its key.asc. It is the temporary
+#                                                 channel while AUR registrations
+#                                                 are closed.
 #
 # Since the .deb carries the public key and configures the APT source on
 # Ubuntu 22.04/24.04 (packaging/linux/deb/postinst), installing one of the two
@@ -77,11 +81,17 @@ jobs:
       # are read with it (the branch of the .flatpakref comes from there, never
       # from a constant) and every app/runtime ref is signed with
       # `flatpak build-sign` before the summary is regenerated.
-      - name: tools (dpkg-dev, apt-utils, gnupg, flatpak, ostree)
+      # pacman-package-manager is the distro package of pacman on 24.04: it
+      # carries repo-add, pacman and pacman-key, so the pacman repository is
+      # built and TESTED with the real tools and without a container. libarchive
+      # (bsdtar) and zstd are what read the .PKGINFO inside the release package.
+      - name: tools (dpkg-dev, apt-utils, gnupg, flatpak, ostree, pacman)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            dpkg-dev apt-utils gnupg flatpak ostree ca-certificates
+            dpkg-dev apt-utils gnupg flatpak ostree ca-certificates \
+            pacman-package-manager libarchive-tools zstd
+          repo-add --version | head -1
 
       - name: import the key
         run: |
@@ -99,6 +109,7 @@ jobs:
           gh release download "v$VERSION" --dir assets \
             --pattern "NeverTube-$VERSION-Ubuntu-22.04-amd64.deb" \
             --pattern "NeverTube-$VERSION-Ubuntu-24.04-amd64.deb" \
+            --pattern "NeverTube-$VERSION-Arch-Linux-x86_64.pkg.tar.zst" \
             --pattern "NeverTube-$VERSION-Linux-Flatpak-Repo.tar.gz" \
             --pattern "SHA256SUMS.txt"
           ( cd assets && sha256sum -c SHA256SUMS.txt --ignore-missing )
@@ -215,6 +226,139 @@ jobs:
           flatpak list --user --columns=ref,origin | grep -F "$app_id"
           echo "the published .flatpakref installs the app from the signed repository"
 
+      # The pacman repository is the temporary channel while the AUR keeps its
+      # registrations closed. It is signed with the same key as the other two,
+      # and the signature of the package travels NEXT TO the package (pacman
+      # downloads `<file>.sig` on its own): `--include-sigs`, which embeds it in
+      # the database, does not exist in every repo-add, and nothing needs it.
+      #
+      # The database is MATERIALIZED. repo-add leaves nevertube.db,
+      # nevertube.files and their .sig as symlinks to the .tar.gz files, and
+      # GitHub Pages serves files, not symlinks.
+      - name: pacman repository (x86_64), signed
+        run: |
+          set -euo pipefail
+          pkg="assets/NeverTube-$VERSION-Arch-Linux-x86_64.pkg.tar.zst"
+          mkdir -p out/pacman/x86_64
+          cp "$pkg" out/pacman/x86_64/
+
+          # What the repository announces has to be the version this run
+          # publishes: the metadata is read from the package itself, never
+          # assumed from its file name.
+          meta="$(bsdtar -xOf "$pkg" .PKGINFO)"
+          name="$(printf '%s\n' "$meta" | sed -n 's/^pkgname = //p')"
+          ver="$(printf '%s\n' "$meta" | sed -n 's/^pkgver = //p')"
+          # pkgver is <version>-<pkgrel>: the release version is what has to
+          # match, the pkgrel is the packager's business.
+          if [ "$name" != nevertube ] || [ "${ver%%-*}" != "$VERSION" ]; then
+            echo "::error::the release package is $name $ver, not nevertube $VERSION-*"
+            exit 1
+          fi
+          echo "package: $name $ver"
+
+          ( cd out/pacman/x86_64
+            gpg --batch --detach-sign --local-user "$KEY_ID" ./*.pkg.tar.zst
+            repo-add --sign --key "$KEY_ID" nevertube.db.tar.gz ./*.pkg.tar.zst
+            rm -f nevertube.db nevertube.files nevertube.db.sig nevertube.files.sig
+            cp nevertube.db.tar.gz nevertube.db
+            cp nevertube.files.tar.gz nevertube.files
+            cp nevertube.db.tar.gz.sig nevertube.db.sig
+            cp nevertube.files.tar.gz.sig nevertube.files.sig
+            if [ -n "$(find . -maxdepth 1 -type l -print -quit)" ]; then
+              echo "::error::the repository still contains symlinks"
+              exit 1
+            fi
+          )
+          gpg --batch --armor --export "$KEY_ID" > out/pacman/key.asc
+          ls -la out/pacman out/pacman/x86_64
+
+      # End to end with pacman itself, against the tree that is about to be
+      # published: it downloads and verifies the signature of the DATABASE,
+      # resolves the package, downloads it with its signature and verifies it.
+      # Then the same repository with one byte flipped in the package must be
+      # REJECTED -- a repository that hands out a tampered package is not one.
+      - name: validate the pacman repository (download, signature, tampered)
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/pacmantest"
+          rm -rf "$work"
+          mkdir -p "$work/gnupg" "$work/db" "$work/cache" "$work/db-bad" "$work/cache-bad"
+          chmod 700 "$work/gnupg"
+          # The key exactly as a user receives it, alone in the keyring.
+          gpg --homedir "$work/gnupg" --batch --import out/pacman/key.asc
+
+          write_conf() {
+            printf '%s\n' \
+              '[options]' \
+              "GPGDir = $work/gnupg" \
+              'Architecture = x86_64' \
+              'SigLevel = Required DatabaseOptional TrustAll' \
+              '[nevertube]' \
+              "Server = file://$1" > "$work/pacman.conf"
+          }
+          pac() {
+            sudo pacman --config "$work/pacman.conf" --noconfirm "$@"
+          }
+
+          write_conf "$PWD/out/pacman/x86_64"
+          echo "== signed database =="
+          pac --dbpath "$work/db" --cachedir "$work/cache" -Sy
+          info="$(LC_ALL=C pac --dbpath "$work/db" --cachedir "$work/cache" -Si nevertube)"
+          printf '%s\n' "$info" | grep -E '^(Name|Version)[[:space:]]*:'
+          pkgver="$(printf '%s\n' "$info" | sed -n 's/^Version[[:space:]]*: //p')"
+          if [ "${pkgver%%-*}" != "$VERSION" ]; then
+            echo "::error::the repository announces $pkgver, not $VERSION-*"
+            exit 1
+          fi
+          echo "== package download + signature =="
+          # -dd: the runner has no Arch dependencies, and what is being proven
+          # here is the download and the verification of the package itself.
+          pac --dbpath "$work/db" --cachedir "$work/cache" -Sw -dd nevertube
+          ls -l "$work/cache"
+          test -f "$work/cache/NeverTube-$VERSION-Arch-Linux-x86_64.pkg.tar.zst"
+          # And the same check with the key exactly as it is published, so a
+          # failure is not hidden by a locale or by pacman's own keyring.
+          gpg --homedir "$work/gnupg" --batch --verify \
+            "$work/cache/NeverTube-$VERSION-Arch-Linux-x86_64.pkg.tar.zst.sig" \
+            "$work/cache/NeverTube-$VERSION-Arch-Linux-x86_64.pkg.tar.zst"
+
+          echo "== tampered package =="
+          cp -r out/pacman "$work/bad"
+          python3 -c 'import sys;p=sys.argv[1];b=bytearray(open(p,"rb").read());b[len(b)//2]^=0xFF;open(p,"wb").write(b)' \
+            "$work/bad/x86_64/NeverTube-$VERSION-Arch-Linux-x86_64.pkg.tar.zst"
+          write_conf "$work/bad/x86_64"
+
+          expect_reject() { # <log> <pattern>
+            if pac --dbpath "$work/db-bad" --cachedir "$work/cache-bad" -Sw -dd nevertube \
+                > "$1" 2>&1; then
+              echo "::error::pacman accepted a tampered package"
+              exit 1
+            fi
+            if ! grep -qiE "$2" "$1"; then
+              echo "::error::pacman failed, but not for the expected reason:"
+              cat "$1"
+              exit 1
+            fi
+            tail -3 "$1"
+          }
+          rm -rf "$work/cache-bad"; mkdir -p "$work/cache-bad"
+          pac --dbpath "$work/db-bad" --cachedir "$work/cache-bad" -Sy >/dev/null
+          expect_reject "$work/checksum.log" "checksum|corrupt|damaged|integrity|dañado|integridad"
+
+          # And the third side: the same bytes, correct checksums, but the
+          # package travels WITHOUT its signature. A Signed repository that
+          # silently serves an unsigned package (a gpg call that failed and
+          # nobody looked at) is exactly what this refuses to publish.
+          echo "== package without its signature =="
+          rm -rf "$work/bad" "$work/db-bad" "$work/cache-bad"
+          cp -r out/pacman "$work/bad"
+          rm -f "$work/bad/x86_64/NeverTube-$VERSION-Arch-Linux-x86_64.pkg.tar.zst.sig"
+          write_conf "$work/bad/x86_64"
+          mkdir -p "$work/db-bad" "$work/cache-bad"
+          pac --dbpath "$work/db-bad" --cachedir "$work/cache-bad" -Sy >/dev/null
+          expect_reject "$work/signature.log" "signature|firma|\\.sig"
+          echo "a package without its signature is rejected"
+
       # The branch is published from a clone of itself: the checkout of this
       # job (main) is never used as the source of the published tree, so
       # nothing of the repository's source can leak into Pages.
@@ -233,9 +377,10 @@ jobs:
             git -C pages checkout -q -b gh-pages
             git -C pages remote add origin "$url"
           fi
-          rm -rf pages/apt pages/flatpak
+          rm -rf pages/apt pages/flatpak pages/pacman
           cp -r out/apt pages/apt
           cp -r out/flatpak pages/flatpak
+          cp -r out/pacman pages/pacman
           cp -r docs/pages/* pages/
           git -C pages add -A
           if git -C pages diff --cached --quiet; then
@@ -290,4 +435,24 @@ jobs:
             echo '```'
             echo
             echo "Remote: \`flatpak update\` picks up the next version on its own."
+            echo
+            echo "### pacman (Arch Linux)"
+            echo
+            echo "Signed repository, so \`pacman -Syu\` keeps the app current. It is the"
+            echo "temporary channel while the AUR keeps its registrations closed (there is"
+            echo "no \`nevertube\` package in the AUR). The key is the project's, the same one"
+            echo "that signs the APT and Flatpak repositories: importing it and signing it"
+            echo "locally is what makes pacman trust it."
+            echo '```sh'
+            echo "curl -fsSL $pages/pacman/key.asc -o /tmp/nevertube-key.asc"
+            echo 'sudo pacman-key --add /tmp/nevertube-key.asc'
+            echo 'sudo pacman-key --lsign-key D22DB9BBE7F4EF8FDD13CC9805A7DDE36DCDD33F'
+            echo "printf '%s\\n' '[nevertube]' 'SigLevel = Required DatabaseOptional' 'Server = $pages/pacman/x86_64' | sudo tee -a /etc/pacman.conf"
+            echo 'sudo pacman -Syu && sudo pacman -S nevertube'
+            echo '```'
+            echo
+            echo "Or just the package of the release, without a repository:"
+            echo '```sh'
+            echo "sudo pacman -U NeverTube-$VERSION-Arch-Linux-x86_64.pkg.tar.zst"
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
