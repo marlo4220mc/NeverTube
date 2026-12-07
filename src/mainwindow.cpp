@@ -2360,6 +2360,14 @@ void MainWindow::setupMiniBar()
     // width and the window's eventFilter recomputes it when the label is
     // resized.
     m_miniTitle->setWordWrap(false);
+    // The label must NOT impose its text width as the minimum of the bar (and
+    // of the whole content column): a QLabel with wordWrap off reports the full
+    // text as its minimumSizeHint and, with a long title, the mini bar went to
+    // 853 px and the window refused to shrink below 925 px (measured), so the
+    // pages and the bar overflowed to the sides on any smaller window.
+    // Ignored drops that minimum to 0; the text keeps eliding itself to the
+    // real width, so what is shown is still a single truncated line.
+    m_miniTitle->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_miniTitleFull = nt::tr("mini.nothing");
     m_miniTitle->installEventFilter(this);
     m_miniTime = new QLabel(QStringLiteral("0:00 / 0:00"), m_miniBar);
@@ -4206,6 +4214,35 @@ bool MainWindow::shortsTabSelfTest()
         QWidget *mini = window.findChild<QWidget *>(QStringLiteral("miniBar"));
         check(mini && !mini->isVisible(),
               "el mini reproductor arranca oculto");
+    }
+
+    // 2a-quater. The mini player must shrink with the window: its title is a
+    // single elided line, so no title must raise the bar's minimum width. It
+    // did before: a long title reports the full text as the label's
+    // minimumSizeHint (measured 575 px), which pushed the bar to 853 px and the
+    // window's minimum width to 925 px, and then the pages AND the bar
+    // overflowed to the sides on any smaller window. The fixture gives the bar
+    // a title longer than any window and checks the minimum stays at the fixed
+    // chrome (thumbnail + buttons), whatever the text.
+    {
+        QWidget *mini = window.findChild<QWidget *>(QStringLiteral("miniBar"));
+        const int base = mini ? mini->minimumSizeHint().width() : -1;
+        const QString saved = window.m_miniTitleFull;
+        window.m_miniTitleFull = QStringLiteral(
+            "Un titulo deliberadamente larguisimo que no cabe en ninguna "
+            "ventana razonable de este programa y que antes inflaba el ancho "
+            "minimo del mini reproductor y de toda la columna de contenido");
+        window.updateMiniTitleElide();
+        QCoreApplication::processEvents();
+        const int grown = mini ? mini->minimumSizeHint().width() : -1;
+        check(mini != nullptr && base > 0 && grown == base,
+              qPrintable(QStringLiteral("el mini no crece con un titulo largo "
+                                        "(min=%1 px, base=%2)")
+                             .arg(grown)
+                             .arg(base)));
+        window.m_miniTitleFull = saved;
+        window.updateMiniTitleElide();
+        QCoreApplication::processEvents();
     }
 
     // 2a-bis. The player clock is ONE clickable chip (not three bare labels):
