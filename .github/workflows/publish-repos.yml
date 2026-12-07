@@ -84,14 +84,18 @@ jobs:
       # pacman-package-manager is the distro package of pacman on 24.04: it
       # carries repo-add, pacman and pacman-key, so the pacman repository is
       # built and TESTED with the real tools and without a container. libarchive
-      # (bsdtar) and zstd are what read the .PKGINFO inside the release package.
+      # (bsdtar) and zstd are what read the .PKGINFO inside the release package,
+      # and makepkg is not optional: the repo-add of Debian/Ubuntu sources its
+      # helpers (/usr/share/makepkg/util/*.sh) from it, so without makepkg the
+      # first `repo-add` dies with "get_compression_command: command not found".
       - name: tools (dpkg-dev, apt-utils, gnupg, flatpak, ostree, pacman)
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             dpkg-dev apt-utils gnupg flatpak ostree ca-certificates \
-            pacman-package-manager libarchive-tools zstd
+            pacman-package-manager makepkg libarchive-tools zstd
           repo-add --version | head -1
+          test -r /usr/share/makepkg/util/compress.sh
 
       - name: import the key
         run: |
