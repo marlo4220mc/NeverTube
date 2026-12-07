@@ -1,15 +1,15 @@
 Package: nevertube
-Version: 1.0.1
+Version: 1.0.2
 Architecture: amd64
 Maintainer: marlo4220mc <marlo4220mc@users.noreply.github.com>
-Installed-Size: 3616
+Installed-Size: 4680
 Depends: libavcodec60 (>= 7:6.0), libavformat60 (>= 7:6.0), libavutil58 (>= 7:6.0), libc6 (>= 2.34), libgcc-s1 (>= 3.0), libmpv2 (>= 0.29), libopengl0, libpulse0 (>= 0.99.1), libqt5core5t64 (>= 5.15.1), libqt5dbus5t64 (>= 5.0.2), libqt5gui5t64 (>= 5.14.1) | libqt5gui5-gles (>= 5.14.1), libqt5network5t64 (>= 5.15.1), libqt5sql5t64 (>= 5.0.2), libqt5widgets5t64 (>= 5.15.1), libstdc++6 (>= 11), libswresample4 (>= 7:6.0), libswscale7 (>= 7:6.0), libqt5sql5-sqlite, ffmpeg
 Recommends: qtwayland5, qt5-image-formats-plugins
-Filename: pool/noble/main/n/nevertube/NeverTube-1.0.1-Ubuntu-24.04-amd64.deb
-Size: 1213434
-MD5sum: d8ef8cdad7c4be8be4d96bb7bb70b4d3
-SHA1: 48459e78b2ce731fcaf2f419efa829d266187a97
-SHA256: 039323faa665a8e3279795b041f5dec73f785c5d0070f9c940bded472c2c2be5
+Filename: pool/noble/main/n/nevertube/NeverTube-1.0.2-Ubuntu-24.04-amd64.deb
+Size: 1630926
+MD5sum: 30315a09879704f96087cac8138edc92
+SHA1: 433044908c5476c2947b6add58a434312de33b7b
+SHA256: 4c8a6983758abaa887b8435475a04bfe3cf731eb6de39c6ca7923233efb09b63
 Section: video
 Priority: optional
 Homepage: https://github.com/marlo4220mc/NeverTube

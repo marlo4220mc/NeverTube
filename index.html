@@ -514,10 +514,17 @@ flatpak run io.github.marlo4220mc.NeverTube</code></pre>
           <div class="code-block">
             <button class="copy-btn">Copy</button>
             <pre><code># Fedora (.rpm)
-sudo dnf install ./NeverTube-1.0.0-Fedora-x86_64.rpm
+sudo dnf install ./NeverTube-1.0.2-Fedora-x86_64.rpm
 
-# Arch Linux (pacman)
-sudo pacman -U NeverTube-1.0.0-Arch-Linux-x86_64.pkg.tar.zst</code></pre>
+# Arch Linux: signed repository (pacman -Syu keeps it updated)
+curl -fsSL https://marlo4220mc.github.io/NeverTube/pacman/key.asc -o /tmp/nevertube.asc
+sudo pacman-key --add /tmp/nevertube.asc
+sudo pacman-key --lsign-key D22DB9BBE7F4EF8FDD13CC9805A7DDE36DCDD33F
+printf '[nevertube]\nSigLevel = Required DatabaseOptional\nServer = https://marlo4220mc.github.io/NeverTube/pacman/x86_64\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Syu && sudo pacman -S nevertube
+
+# Arch Linux: the package of the release, without a repository
+sudo pacman -U NeverTube-1.0.2-Arch-Linux-x86_64.pkg.tar.zst</code></pre>
           </div>
         </div>
       </div>
