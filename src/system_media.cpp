@@ -307,6 +307,18 @@ bool nt::SystemMediaControls::active() const
 #endif
 }
 
+// Availability is part of the capabilities in both backends: CanPlay/
+// CanPause/CanControl in MPRIS, IsEnabled/IsPlayEnabled/... in SMTC. Sharing
+// smPushCapabilities keeps the definition outside the platform blocks; it
+// used to live inside the Linux-only one, so Windows failed to link it.
+void nt::SystemMediaControls::setAvailable(bool available)
+{
+    if (d->available == available)
+        return;
+    d->available = available;
+    smPushCapabilities(d);
+}
+
 // ===========================================================================
 // Linux: MPRIS v2 over D-Bus
 // ===========================================================================
@@ -338,33 +350,6 @@ void notifyProperties(SystemMediaData *data, const QVariantMap &changed)
 }
 
 } // namespace
-
-void nt::SystemMediaControls::setAvailable(bool available)
-{
-    if (d->available == available)
-        return;
-    d->available = available;
-#if defined(Q_OS_LINUX) && defined(NEVERTUBE_HAVE_DBUS)
-    if (d->busOwned) {
-        QVariantMap changed;
-        changed.insert(QStringLiteral("CanPlay"), available);
-        changed.insert(QStringLiteral("CanPause"), available);
-        changed.insert(QStringLiteral("CanControl"), available);
-        notifyProperties(d, changed);
-    }
-#elif defined(_WIN32) && defined(NEVERTUBE_WIN_SMTC)
-    if (d->smtcReady) {
-        try {
-            d->controls.IsEnabled(available);
-            d->controls.IsPlayEnabled(available);
-            d->controls.IsPauseEnabled(available);
-            d->controls.IsStopEnabled(available);
-        } catch (winrt::hresult_error const &) {
-        }
-    }
-#endif
-}
-
 
 // --- org.mpris.MediaPlayer2 (identity, and "come to the front") -----------
 class MprisRootAdaptor : public QDBusAbstractAdaptor
